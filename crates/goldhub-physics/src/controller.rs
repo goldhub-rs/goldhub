@@ -67,7 +67,8 @@ impl FixedSubtickSimulator {
 
     /// Computes smoothly interpolated camera position and view height for current rendering frame.
     ///
-    /// Returns `(render_origin, render_view_height)`.
+    /// Never linearly interpolates `view_height` across a hull-height transition (`usehull 0 <-> 1`),
+    /// matching GoldSrc `cl_pmove.c` so `eye_z` stays strictly free of single-subtick spikes.
     #[must_use]
     pub fn interpolate_for_render(&self) -> ([f32; 3], f32) {
         let alpha = (self.accumulator / self.dt).clamp(0.0, 1.0);
@@ -76,6 +77,11 @@ impl FixedSubtickSimulator {
             self.previous.origin[0] + (self.current.origin[0] - self.previous.origin[0]) * alpha;
         let y =
             self.previous.origin[1] + (self.current.origin[1] - self.previous.origin[1]) * alpha;
+
+        if self.previous.is_ducking != self.current.is_ducking {
+            return ([x, y, self.current.origin[2]], self.current.view_height);
+        }
+
         let z =
             self.previous.origin[2] + (self.current.origin[2] - self.previous.origin[2]) * alpha;
 
@@ -83,5 +89,32 @@ impl FixedSubtickSimulator {
             + (self.current.view_height - self.previous.view_height) * alpha;
 
         ([x, y, z], view_h)
+    }
+
+    /// Computes a continuous floor-anchored origin for third-person player model rendering.
+    ///
+    /// Across ground crouch/standup hull shifts (`±18.0` units), interpolates the continuous foot
+    /// anchor rather than jumping mid-hull, preventing 1-frame upward pops or underground sinks.
+    #[must_use]
+    pub fn interpolate_third_person_origin(&self) -> [f32; 3] {
+        let alpha = (self.accumulator / self.dt).clamp(0.0, 1.0);
+        let x =
+            self.previous.origin[0] + (self.current.origin[0] - self.previous.origin[0]) * alpha;
+        let y =
+            self.previous.origin[1] + (self.current.origin[1] - self.previous.origin[1]) * alpha;
+
+        let z = if self.previous.is_ducking != self.current.is_ducking
+            && (self.current.origin[2] - self.previous.origin[2]).abs() > 10.0
+        {
+            let prev_half = if self.previous.is_ducking { 18.0 } else { 36.0 };
+            let curr_half = if self.current.is_ducking { 18.0 } else { 36.0 };
+            let foot_prev = self.previous.origin[2] - prev_half;
+            let foot_curr = self.current.origin[2] - curr_half;
+            foot_prev + (foot_curr - foot_prev) * alpha + curr_half
+        } else {
+            self.previous.origin[2] + (self.current.origin[2] - self.previous.origin[2]) * alpha
+        };
+
+        [x, y, z]
     }
 }

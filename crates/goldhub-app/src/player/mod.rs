@@ -69,7 +69,8 @@ pub struct PlayerController {
     pub anim_shoot_retrigger: bool,
     pub center_hud_msg: String,
     pub center_hud_timer: f32,
-    pub duck_visual_blend: f32,
+    pub view_old_z: f32,
+    pub latched_buttons: u32,
     pub seed_step: u8,
     pub seed_vol: u8,
 }
@@ -106,7 +107,8 @@ impl Default for PlayerController {
             anim_shoot_retrigger: false,
             center_hud_msg: String::new(),
             center_hud_timer: 0.0,
-            duck_visual_blend: 0.0,
+            view_old_z: 0.0,
+            latched_buttons: 0,
             seed_step: 0,
             seed_vol: 0,
         }
@@ -156,16 +158,25 @@ impl PlayerController {
             hold_time += self.flash_hold_remaining;
         }
         if still_blind {
-            let rem_fade = (self.flash_fade_duration - self.flash_fade_elapsed).max(0.0);
-            self.flash_fade_duration = rem_fade.max(fade_time);
-            self.flash_fade_elapsed = 0.0;
-            self.flash_blind_alpha = self.flash_blind_alpha.max(alpha);
+            // ReGameDLL RadiusFlash: ignore weaker flashes (`m_blindFadeTime > fadeTime && m_blindAlpha >= alpha`)
+            if !(self.flash_fade_duration > fade_time && self.flash_blind_alpha >= alpha) {
+                if fade_time > self.flash_fade_duration {
+                    self.flash_fade_duration = fade_time;
+                    self.flash_fade_elapsed = 0.0;
+                }
+                if alpha >= self.flash_blind_alpha {
+                    self.flash_blind_alpha = alpha;
+                }
+                self.flash_hold_remaining = self.flash_hold_remaining.max(hold_time);
+            } else if alpha >= 255.0 && already_holding {
+                self.flash_hold_remaining = hold_time;
+            }
         } else {
             self.flash_fade_duration = fade_time;
             self.flash_fade_elapsed = 0.0;
             self.flash_blind_alpha = alpha;
+            self.flash_hold_remaining = hold_time;
         }
-        self.flash_hold_remaining = hold_time;
     }
 
     /// Evaluates current fullscreen white flash opacity (`0.0..=1.0`) matching GoldSrc `V_FadeAlpha`.
@@ -185,13 +196,14 @@ impl PlayerController {
         (max_alpha * frac).clamp(0.0, 1.0)
     }
 
-    /// Perceptually gamma-calibrated flashbang opacity for sRGB Bevy UI rendering (`current_flash_fraction^1.8`).
+    /// Returns linear flashbang screen-fade alpha (`current_flash_fraction`) matching GoldSrc `V_FadeAlpha`.
     #[must_use]
     pub fn current_flash_render_alpha(&self) -> f32 {
-        self.current_flash_fraction().powf(1.8).clamp(0.0, 1.0)
+        self.current_flash_fraction()
     }
 
-    /// Applies explosive/blast damage with CS 1.6 kevlar attenuation (`ARMOR_RATIO = 0.5`, `ARMOR_BONUS = 0.5`).
+    /// Applies explosive/blast damage with CS 1.6 kevlar attenuation (`player.cpp:990-1019`:
+    /// `ARMOR_RATIO = 0.5`, `ARMOR_BONUS = 0.5`, `flDamage -= armorvalue` when depleted).
     pub fn apply_blast_damage(&mut self, damage: f32) {
         if damage < 1.0 {
             return;
@@ -201,7 +213,7 @@ impl PlayerController {
             let fl_new = dmg * 0.5;
             let fl_armor = (dmg - fl_new) * 0.5;
             if fl_armor > self.armor {
-                dmg -= self.armor / 0.5;
+                dmg -= self.armor;
                 self.armor = 0.0;
             } else {
                 self.armor = (self.armor - fl_armor).max(0.0);
@@ -792,8 +804,14 @@ pub fn player_movement_system(
             if keyboard.pressed(KeyCode::Space) {
                 buttons |= IN_JUMP;
             }
+            if keyboard.just_pressed(KeyCode::Space) {
+                player.latched_buttons |= IN_JUMP;
+            }
             if keyboard.pressed(KeyCode::ControlLeft) || keyboard.pressed(KeyCode::KeyC) {
                 buttons |= IN_DUCK;
+            }
+            if keyboard.just_pressed(KeyCode::ControlLeft) || keyboard.just_pressed(KeyCode::KeyC) {
+                player.latched_buttons |= IN_DUCK;
             }
             if keyboard.pressed(KeyCode::ShiftLeft) || keyboard.pressed(KeyCode::ShiftRight) {
                 buttons |= IN_SPEED;
@@ -801,6 +819,13 @@ pub fn player_movement_system(
             if keyboard.pressed(KeyCode::KeyE) {
                 buttons |= IN_USE;
             }
+        }
+
+        // Preserve sub-frame 1-tick pulses (duck/jump taps) when render FPS > 128 Hz
+        let will_tick = (player.sim.accumulator + dt.min(player.sim.dt * 8.0)) >= player.sim.dt;
+        if will_tick {
+            buttons |= player.latched_buttons;
+            player.latched_buttons = 0;
         }
 
         let cmd = PlayerCmd {
@@ -851,11 +876,21 @@ pub fn player_movement_system(
             }
         }
 
-        // 5. Interpolate origin & view height for smooth sub-frame rendering
+        // 5. Interpolate origin & view height for smooth sub-frame rendering, then apply GoldSrc `oldz`
+        // stair-step / post-duck rise smoothing (150 u/s strictly when grounded, preserving instant `dd`!)
         let (gs_pos, view_h) = player.sim.interpolate_for_render();
+        let sim_z = gs_pos[2];
+        let rise_delta = sim_z - player.view_old_z;
+        if player.sim.current.on_ground && rise_delta > 0.0 && rise_delta <= 20.0 {
+            player.view_old_z = (player.view_old_z + dt * 150.0)
+                .min(sim_z)
+                .max(sim_z - 18.0);
+        } else {
+            player.view_old_z = sim_z;
+        }
 
         // 6. Coordinate system transformation from GoldSrc (Z-up) to Bevy (Y-up)
-        let eye_pos = Vec3::new(gs_pos[0], gs_pos[2] + view_h, -gs_pos[1]);
+        let eye_pos = Vec3::new(gs_pos[0], player.view_old_z + view_h, -gs_pos[1]);
         let (recoil_pitch, recoil_yaw) = recoil.map_or((0.0, 0.0), |r| {
             (r.punch_pitch.to_radians(), r.punch_yaw.to_radians())
         });
@@ -977,9 +1012,11 @@ fn controller_toggle_system(
                 // Convert back from Bevy coordinates to GoldSrc coordinates
                 let gs_x = transform.translation.x;
                 let gs_y = -transform.translation.z;
-                let gs_z = transform.translation.y - 17.0;
+                let gs_z = transform.translation.y - player.sim.current.view_height;
                 player.sim.current.origin = [gs_x, gs_y, gs_z];
                 player.sim.previous.origin = [gs_x, gs_y, gs_z];
+                player.view_old_z = gs_z;
+                player.latched_buttons = 0;
                 // Seamlessly transfer spectator flight inertia into player simulation velocity
                 // Bevy X = GS X, Bevy Y = GS Z, Bevy Z = -GS Y
                 let gs_vx = spec.velocity.x;
@@ -1118,7 +1155,7 @@ pub fn handle_round_reset_player_system(
         player.screen_shake_amp = 0.0;
         player.anim_shoot_timer = 0.0;
         player.anim_shoot_retrigger = false;
-        player.duck_visual_blend = 0.0;
+        player.latched_buttons = 0;
         player.has_defuser = player.team == goldhub_game_cstrike::CsTeam::CounterTerrorist;
         if let Some(ref lump) = entities_lump
             && let Some((gs_origin, gs_angle)) = parse_player_spawn_for_team(&lump.0, player.team)
@@ -1130,6 +1167,13 @@ pub fn handle_round_reset_player_system(
             player.sim.previous.velocity = [0.0; 3];
             player.sim.current.is_ducking = false;
             player.sim.current.in_duck = false;
+            player.sim.current.duck_time_ms = 0.0;
+            player.sim.current.view_height = goldhub_physics::constants::VEC_VIEW_STANDING;
+            player.sim.previous.is_ducking = false;
+            player.sim.previous.in_duck = false;
+            player.sim.previous.duck_time_ms = 0.0;
+            player.sim.previous.view_height = goldhub_physics::constants::VEC_VIEW_STANDING;
+            player.view_old_z = origin[2];
             player.yaw = (gs_angle - 90.0).to_radians();
             player.pitch = 0.0;
         }
@@ -1276,6 +1320,10 @@ fn resolve_player_upper_body_sequence(
 
     let target_seq_name = format!("{action_prefix}_{anim_ext}");
     let fallback_seq_name = format!("{fallback_prefix}_{anim_ext}");
+    let alt_target_seq_name =
+        (anim_ext == "dualpistols").then(|| format!("{action_prefix}_dualpistols_1"));
+    let alt_fallback_seq_name =
+        (anim_ext == "dualpistols").then(|| format!("{fallback_prefix}_dualpistols_1"));
 
     let (seq_idx, seq_fps) = model_store
         .models
@@ -1286,8 +1334,18 @@ fn resolve_player_upper_body_sequence(
                 .iter()
                 .position(|s| s.name.eq_ignore_ascii_case(&target_seq_name))
                 .or_else(|| {
+                    alt_target_seq_name
+                        .as_ref()
+                        .and_then(|alt| seqs.iter().position(|s| s.name.eq_ignore_ascii_case(alt)))
+                })
+                .or_else(|| {
                     seqs.iter()
                         .position(|s| s.name.eq_ignore_ascii_case(&fallback_seq_name))
+                })
+                .or_else(|| {
+                    alt_fallback_seq_name
+                        .as_ref()
+                        .and_then(|alt| seqs.iter().position(|s| s.name.eq_ignore_ascii_case(alt)))
                 })
                 .or_else(|| {
                     seqs.iter()
@@ -1303,7 +1361,6 @@ fn resolve_player_upper_body_sequence(
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn update_player_character_model_system(
     mut commands: Commands,
-    time: Res<Time>,
     mode: Res<CameraControlMode>,
     perspective: Res<CameraPerspective>,
     mut player_query: Query<(
@@ -1335,7 +1392,6 @@ fn update_player_character_model_system(
     else {
         return;
     };
-    let dt = time.delta_secs();
 
     // Hot-swap player skin (terror.mdl <-> urban.mdl) when team changes (F6)
     let desired_model = player_model_for_team(player.team);
@@ -1371,8 +1427,8 @@ fn update_player_character_model_system(
         return;
     }
 
-    let (gs_pos, _) = player.sim.interpolate_for_render();
-    let mut base_origin = Vec3::new(gs_pos[0], gs_pos[2], -gs_pos[1]);
+    let gs_pos = player.sim.interpolate_third_person_origin();
+    let base_origin = Vec3::new(gs_pos[0], gs_pos[2], -gs_pos[1]);
 
     // Align StudioModel rest pose (+X) to Bevy camera forward (-Z)
     transform.rotation = Quat::from_rotation_y(player.yaw + std::f32::consts::FRAC_PI_2);
@@ -1391,19 +1447,9 @@ fn update_player_character_model_system(
     anim.blending = [128, pitch_blend];
 
     let on_ground = player.sim.current.on_ground;
-    let is_crouching = player.sim.current.is_ducking || player.sim.current.in_duck;
-    if is_crouching {
-        player.duck_visual_blend = (player.duck_visual_blend + dt / 0.2).min(1.0);
-    } else {
-        player.duck_visual_blend = (player.duck_visual_blend - dt / 0.2).max(0.0);
-    }
-    // Keep 3rd-person feet planted flush on the floor during both 0.4s duck wind-down and 0.2s uncrouch SLERP
-    if on_ground
-        && ((player.sim.current.in_duck && !player.sim.current.is_ducking)
-            || (!is_crouching && player.sim.current.unduck_time_ms > 0.0))
-    {
-        base_origin.y -= 18.0 * player.duck_visual_blend;
-    }
+    // Authentic ReGameDLL / GoldSrc parity: 3rd-person crouch animations strictly follow FL_DUCKING
+    // (`is_ducking`) so feet match the active hull (-18 vs -36) with zero origin pop or shake on Ctrl taps.
+    let is_crouching = player.sim.current.is_ducking;
     let speed = player.sim.current.horizontal_speed();
 
     // 1. Lower-body locomotion gait sequence (idle1 / crouch_idle / walk / run / crouchrun / jump)
@@ -1413,10 +1459,10 @@ fn update_player_character_model_system(
         } else {
             (6, 30.0) // jump
         }
-    } else if speed > 10.0 {
+    } else if speed > 1.0 {
         if is_crouching {
             (5, 30.0) // crouchrun
-        } else if speed > 150.0 {
+        } else if speed > 135.0 {
             (4, 60.0) // run
         } else {
             (3, 30.0) // walk
@@ -1656,6 +1702,12 @@ mod tests {
 
         pc.tick_effects(1.0);
         assert!((pc.current_flash_fraction() - 0.5).abs() < 1e-5);
+        assert!((pc.current_flash_render_alpha() - 0.5).abs() < 1e-5);
+
+        // Weaker follow-up flash must not overwrite remaining blind alpha or longer fade duration
+        pc.apply_flash(200.0, 1.0, 0.2);
+        assert!((pc.flash_blind_alpha - 255.0).abs() < 1e-5);
+        assert!((pc.flash_fade_duration - 2.0).abs() < 1e-5);
 
         pc.tick_effects(1.0);
         assert!((pc.current_flash_fraction() - 0.0).abs() < 1e-5);
@@ -1669,6 +1721,16 @@ mod tests {
         pc.apply_blast_damage(80.0);
         assert!((pc.health - 60.0).abs() < 1e-4);
         assert!((pc.armor - 80.0).abs() < 1e-4);
+
+        // Armor depletion uses `dmg -= armor` (player.cpp:998)
+        let mut pc2 = PlayerController {
+            health: 100.0,
+            armor: 10.0,
+            ..default()
+        };
+        pc2.apply_blast_damage(80.0);
+        assert!((pc2.armor - 0.0).abs() < 1e-4);
+        assert!((pc2.health - 30.0).abs() < 1e-4);
     }
 
     #[test]

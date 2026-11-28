@@ -2542,7 +2542,7 @@ fn update_hud_bartime_and_flash_system(
             }
         }
 
-        let alpha = player.current_flash_render_alpha();
+        let alpha = player.current_flash_fraction();
         for (mut bg, mut vis) in &mut flash_query {
             if alpha > 0.002 {
                 bg.0 = Color::srgba(1.0, 1.0, 1.0, alpha);

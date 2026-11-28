@@ -398,7 +398,12 @@ pub fn studio_animation_system(
         {
             anim.gait_frame_progress += dt * anim.gait_fps;
             let gait_total = gait_seq.bone_matrices.len() as f32;
-            anim.gait_frame_progress = anim.gait_frame_progress.rem_euclid(gait_total);
+            if (gait_seq.flags & 1) != 0 {
+                anim.gait_frame_progress = anim.gait_frame_progress.rem_euclid(gait_total);
+            } else {
+                anim.gait_frame_progress =
+                    anim.gait_frame_progress.min((gait_total - 1.0).max(0.0));
+            }
         }
 
         // 2. Dispatch sequence audio events (mstudioevent_t 5004 sound playback)
@@ -442,7 +447,9 @@ pub fn studio_animation_system(
             continue;
         }
 
-        // Evaluate primary sequence bones and optionally split with gait lower-body sequence
+        // Evaluate primary sequence bones and apply GoldSrc `StudioSlerpBones` cross-fade
+        // BEFORE overlaying `gaitsequence` lower-body legs (`GameStudioModelRenderer.cpp:330-369`),
+        // ensuring legs strictly match the active crouch/stand hull (`-18` vs `-36`) on frame 0.
         sample_interpolated_bones(
             seq,
             anim.frame_progress,
@@ -451,20 +458,6 @@ pub fn studio_animation_system(
             &mut interp_bones,
         );
 
-        if let Some(gait_idx) = anim.gait_sequence_index
-            && let Some(gait_seq) = sequences.get(gait_idx)
-            && !gait_seq.bone_matrices.is_empty()
-        {
-            sample_interpolated_bones(
-                gait_seq,
-                anim.gait_frame_progress,
-                true,
-                [128, 128],
-                &mut gait_bones,
-            );
-            merge_gait_and_upper_bones(&model_data.model.rig.bones, &mut interp_bones, &gait_bones);
-        }
-
         if anim.blend_timer > 0.0 && anim.prev_bone_transforms.len() == interp_bones.len() {
             let blend_alpha =
                 1.0 - (anim.blend_timer / StudioAnimatedModel::CROSSFADE_DURATION).clamp(0.0, 1.0);
@@ -472,6 +465,20 @@ pub fn studio_animation_system(
             anim.blend_timer = (anim.blend_timer - dt).max(0.0);
         } else if anim.blend_timer > 0.0 {
             anim.blend_timer = 0.0;
+        }
+
+        if let Some(gait_idx) = anim.gait_sequence_index
+            && let Some(gait_seq) = sequences.get(gait_idx)
+            && !gait_seq.bone_matrices.is_empty()
+        {
+            sample_interpolated_bones(
+                gait_seq,
+                anim.gait_frame_progress,
+                (gait_seq.flags & 1) != 0,
+                [128, 128],
+                &mut gait_bones,
+            );
+            merge_gait_and_upper_bones(&model_data.model.rig.bones, &mut interp_bones, &gait_bones);
         }
 
         anim.current_bone_transforms.clone_from(&interp_bones);
