@@ -63,9 +63,11 @@ impl Plugin for HudPlugin {
         app.init_resource::<text_channels::HudFeedState>();
         app.init_resource::<text_channels::CsGameRulesState>();
         app.init_resource::<text_channels::HudCenterId>();
+        app.init_resource::<text_channels::ClientHudMessagePool>();
         app.init_resource::<crate::combat::BuyMenuState>();
         app.init_resource::<HudHistoryResource>();
         app.add_event::<text_channels::HudPrintEvent>();
+        app.add_event::<text_channels::ClientHudMessageEvent>();
         app.add_event::<ItemPickupEvent>();
         app.add_plugins(radar::CsRadarPlugin);
         app.add_systems(Startup, setup_cs_hud);
@@ -76,6 +78,7 @@ impl Plugin for HudPlugin {
                     .after(crate::combat::weapon::update_planted_c4_system),
                 text_channels::process_hud_print_events_system
                     .after(text_channels::update_cs_game_rules_system),
+                text_channels::update_client_hud_messages_system,
                 text_channels::update_console_and_dev_hud_system,
                 text_channels::update_buy_menu_system,
                 text_channels::update_hud_target_status_system,
@@ -249,6 +252,9 @@ pub struct HudBarTimeFill;
 
 #[derive(Component)]
 pub struct HudCenterMessage;
+
+#[derive(Component)]
+pub struct HudCenterMessageOutline;
 
 #[derive(Component)]
 pub struct HudFlashOverlay;
@@ -727,9 +733,11 @@ fn setup_cs_hud(
     let loc_res = text_channels::CsLocalizationResource::load_from_search_paths(&search_paths);
     let font_res = text_channels::load_hud_fonts(&search_paths, &mut fonts);
     let ui_font = font_res.ui_font.clone();
+    let engine_font = font_res.engine_font.clone();
+    let dhud_font = font_res.dhud_font.clone();
     commands.insert_resource(loc_res);
     commands.insert_resource(font_res);
-    text_channels::spawn_text_channel_nodes(&mut commands, ui_font.clone());
+    text_channels::spawn_text_channel_nodes(&mut commands, ui_font, dhud_font);
     let atlas_opt = (|| {
         let mut sheet_cache: HashMap<&'static str, (Vec<u8>, u32, u32)> = HashMap::new();
         let (mask_rgba, hud7_w, _) = load_hud_mask_rgba(
@@ -1571,7 +1579,7 @@ fn setup_cs_hud(
                 });
         });
 
-    // 10. Centered transient `HUD_PRINTCENTER` status message (top 33%, authentic CS 1.6 white centered string)
+    // 10. Centered transient `HUD_PRINTCENTER` native message (top 33%, GoldSrc orange `con_color` + black outline, `EngineFont`)
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -1582,16 +1590,52 @@ fn setup_cs_hud(
             ..default()
         })
         .with_children(|wrapper| {
+            // Crisp 1.5px black outline + dropshadow layers under the main orange glyph pass
+            for (dx, dy) in [
+                (-1.5f32, 0.0f32),
+                (1.5, 0.0),
+                (0.0, -1.5),
+                (0.0, 1.5),
+                (1.5, 1.5),
+            ] {
+                wrapper
+                    .spawn(Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(dx),
+                        top: Val::Px(dy),
+                        width: Val::Percent(100.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })
+                    .with_children(|layer| {
+                        layer.spawn((
+                            HudCenterMessageOutline,
+                            Text::new(""),
+                            TextFont {
+                                font: engine_font.clone(),
+                                font_size: 14.0,
+                                ..default()
+                            },
+                            TextLayout::new_with_justify(JustifyText::Center),
+                            TextColor(Color::BLACK),
+                            ZIndex(-1),
+                            Visibility::Hidden,
+                        ));
+                    });
+            }
+
             wrapper.spawn((
                 HudCenterMessage,
                 Text::new(""),
                 TextFont {
-                    font: ui_font,
-                    font_size: 16.0,
+                    font: engine_font,
+                    font_size: 14.0,
                     ..default()
                 },
                 TextLayout::new_with_justify(JustifyText::Center),
-                TextColor(Color::WHITE),
+                TextColor(Color::srgb(1.0, 0.706, 0.118)),
+                ZIndex(1),
                 Visibility::Hidden,
             ));
         });
@@ -1885,12 +1929,17 @@ fn update_hud_timer_system(
         return;
     };
 
-    let secs = if let Some(c4) = planted_c4.iter().next() {
+    let c4_opt = planted_c4.iter().next();
+    let is_round_end = rules_state.rules.state == goldhub_game_cstrike::RoundState::RoundEnd;
+    let secs = if is_round_end {
+        // CS 1.6 CHudTimer holds at 0:00 after round ends rather than counting down round_restart_delay
+        0.0
+    } else if let Some(c4) = c4_opt {
         c4.timer.max(0.0)
     } else {
         rules_state.rules.round_timer.max(0.0)
     };
-    let is_c4_planted = planted_c4.iter().next().is_some();
+    let is_c4_planted = !is_round_end && c4_opt.is_some();
     let color = if is_c4_planted && secs <= 15.0 {
         if ((time.elapsed_secs() * 4.0) as u32).is_multiple_of(2) {
             CS_HUD_RED
@@ -2384,6 +2433,7 @@ fn update_hud_ammo_system(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn update_hud_bartime_and_flash_system(
     loc_opt: Option<Res<text_channels::CsLocalizationResource>>,
+    windows: Query<&Window>,
     player_query: Query<&PlayerController>,
     weapon_query: Query<&ActiveWeaponState>,
     planted_c4_query: Query<&PlantedC4>,
@@ -2393,15 +2443,26 @@ fn update_hud_bartime_and_flash_system(
             With<HudBarTimeRoot>,
             Without<HudFlashOverlay>,
             Without<HudCenterMessage>,
+            Without<HudCenterMessageOutline>,
         ),
     >,
     mut bartime_fill: Query<&mut Node, With<HudBarTimeFill>>,
     mut msg_query: Query<
-        (&mut Text, &mut Visibility),
+        (&mut Text, &mut TextFont, &mut Visibility),
         (
             With<HudCenterMessage>,
             Without<HudBarTimeRoot>,
             Without<HudFlashOverlay>,
+            Without<HudCenterMessageOutline>,
+        ),
+    >,
+    mut outline_query: Query<
+        (&mut Text, &mut TextFont, &mut Visibility),
+        (
+            With<HudCenterMessageOutline>,
+            Without<HudBarTimeRoot>,
+            Without<HudFlashOverlay>,
+            Without<HudCenterMessage>,
         ),
     >,
     mut flash_query: Query<
@@ -2410,6 +2471,7 @@ fn update_hud_bartime_and_flash_system(
             With<HudFlashOverlay>,
             Without<HudBarTimeRoot>,
             Without<HudCenterMessage>,
+            Without<HudCenterMessageOutline>,
         ),
     >,
 ) {
@@ -2438,16 +2500,41 @@ fn update_hud_bartime_and_flash_system(
     }
 
     if let Ok(player) = player_query.get_single() {
+        let win_h = windows.get_single().map_or(768.0, Window::height);
+        let engine_size = text_channels::HudFontResources::engine_font_size_for_height(win_h);
         let show_msg = player.center_hud_timer > 0.0 && !player.center_hud_msg.is_empty();
-        for (mut txt, mut vis) in &mut msg_query {
-            if show_msg {
-                let localized = loc_opt
+        let localized_msg = if show_msg {
+            Some(
+                loc_opt
                     .as_deref()
                     .map_or(player.center_hud_msg.as_str(), |l| {
                         l.tr(&player.center_hud_msg)
-                    });
+                    }),
+            )
+        } else {
+            None
+        };
+
+        for (mut txt, mut font, mut vis) in &mut msg_query {
+            if let Some(localized) = localized_msg {
                 if **txt != localized {
                     (**txt) = localized.to_string();
+                }
+                if (font.font_size - engine_size).abs() > f32::EPSILON {
+                    font.font_size = engine_size;
+                }
+                *vis = Visibility::Inherited;
+            } else {
+                *vis = Visibility::Hidden;
+            }
+        }
+        for (mut txt, mut font, mut vis) in &mut outline_query {
+            if let Some(localized) = localized_msg {
+                if **txt != localized {
+                    (**txt) = localized.to_string();
+                }
+                if (font.font_size - engine_size).abs() > f32::EPSILON {
+                    font.font_size = engine_size;
                 }
                 *vis = Visibility::Inherited;
             } else {

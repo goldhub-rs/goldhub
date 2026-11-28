@@ -82,16 +82,36 @@ impl CsLocalizationResource {
     }
 }
 
-/// Loaded GoldSrc `fonts.wad` `QFONT` bitmap font (`FONT0`, `FONT1`, `FONT2`) and `Verdana` TrueType UI font.
+/// Loaded GoldSrc `fonts.wad` `QFONT` bitmap fonts (`FONT0..2`) and scheme TrueType fonts (`EngineFont`, UI, `CreditsFont` DHUD).
 #[derive(Resource, Clone, Default)]
 pub struct HudFontResources {
     pub ui_font: Handle<Font>,
+    /// Native CS 1.6 `EngineFont` (Verdana Bold) for `HUD_PRINTCENTER`.
+    pub engine_font: Handle<Font>,
+    /// CS 1.6 `CreditsFont` (Trebuchet MS Bold) for large `DHUD` messages.
+    pub dhud_font: Handle<Font>,
     pub qfont0: Option<QFontData>,
     pub qfont1: Option<QFontData>,
     pub qfont2: Option<QFontData>,
 }
 
 impl HudFontResources {
+    /// Returns the authentic CS 1.6 `TrackerScheme.res` `EngineFont` point size for window height `win_h`.
+    #[must_use]
+    pub const fn engine_font_size_for_height(win_h: f32) -> f32 {
+        if win_h < 600.0 {
+            12.0
+        } else if win_h < 768.0 {
+            13.0
+        } else if win_h < 1024.0 {
+            14.0
+        } else if win_h < 1200.0 {
+            20.0
+        } else {
+            24.0
+        }
+    }
+
     /// Blits an ASCII string into an RGBA bitmap using GoldSrc `FONT0..2` (`fonts.wad`) selected by screen width.
     #[must_use]
     pub fn render_qfont_ascii_rgba_for_width(
@@ -166,13 +186,13 @@ impl HudFontResources {
     }
 }
 
-fn load_system_or_game_ui_font(search_paths: &GameSearchPaths) -> Option<Vec<u8>> {
-    for rel in [
-        "resource/fonts/tahoma.ttf",
-        "fonts/tahoma.ttf",
-        "resource/fonts/verdana.ttf",
-        "fonts/verdana.ttf",
-    ] {
+fn load_font_bytes(
+    search_paths: &GameSearchPaths,
+    game_rel_paths: &[&str],
+    win_files: &[&str],
+    unix_paths: &[&str],
+) -> Option<Vec<u8>> {
+    for rel in game_rel_paths {
         if let Some(p) = resolve_file_path(rel, search_paths)
             && let Ok(bytes) = fs::read(p)
         {
@@ -180,7 +200,7 @@ fn load_system_or_game_ui_font(search_paths: &GameSearchPaths) -> Option<Vec<u8>
         }
     }
     if let Some(windir) = std::env::var_os("WINDIR") {
-        for font_file in ["tahoma.ttf", "verdana.ttf"] {
+        for font_file in win_files {
             let p = PathBuf::from(&windir).join("Fonts").join(font_file);
             if p.exists()
                 && let Ok(bytes) = fs::read(p)
@@ -189,11 +209,7 @@ fn load_system_or_game_ui_font(search_paths: &GameSearchPaths) -> Option<Vec<u8>
             }
         }
     }
-    for unix_path in [
-        "/usr/share/fonts/truetype/msttcorefonts/Tahoma.ttf",
-        "/usr/share/fonts/truetype/msttcorefonts/Verdana.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ] {
+    for unix_path in unix_paths {
         let p = Path::new(unix_path);
         if p.exists()
             && let Ok(bytes) = fs::read(p)
@@ -204,15 +220,65 @@ fn load_system_or_game_ui_font(search_paths: &GameSearchPaths) -> Option<Vec<u8>
     None
 }
 
-/// Unpacks `fonts.wad` (`QFONT`) and `Tahoma`/`Verdana` UI font dynamically from `search_paths` and OS font paths.
+/// Unpacks `fonts.wad` (`QFONT`) plus `Tahoma` (UI), `Verdana Bold` (`EngineFont`), and `Trebuchet MS Bold` (`CreditsFont`/DHUD).
 #[must_use]
 pub fn load_hud_fonts(
     search_paths: &GameSearchPaths,
     fonts: &mut Assets<Font>,
 ) -> HudFontResources {
-    let ui_font = load_system_or_game_ui_font(search_paths)
-        .and_then(|bytes| Font::try_from_bytes(bytes).ok())
-        .map_or_else(Handle::default, |f| fonts.add(f));
+    let ui_font = load_font_bytes(
+        search_paths,
+        &[
+            "resource/fonts/tahoma.ttf",
+            "fonts/tahoma.ttf",
+            "resource/fonts/verdana.ttf",
+            "fonts/verdana.ttf",
+        ],
+        &["tahoma.ttf", "verdana.ttf"],
+        &[
+            "/usr/share/fonts/truetype/msttcorefonts/Tahoma.ttf",
+            "/usr/share/fonts/truetype/msttcorefonts/Verdana.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ],
+    )
+    .and_then(|bytes| Font::try_from_bytes(bytes).ok())
+    .map_or_else(Handle::default, |f| fonts.add(f));
+
+    let engine_font = load_font_bytes(
+        search_paths,
+        &[
+            "resource/fonts/verdanab.ttf",
+            "fonts/verdanab.ttf",
+            "resource/fonts/verdana.ttf",
+            "fonts/verdana.ttf",
+        ],
+        &["verdanab.ttf", "tahomabd.ttf", "verdana.ttf"],
+        &[
+            "/usr/share/fonts/truetype/msttcorefonts/Verdana_Bold.ttf",
+            "/usr/share/fonts/truetype/msttcorefonts/Verdana.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ],
+    )
+    .and_then(|bytes| Font::try_from_bytes(bytes).ok())
+    .map_or_else(|| ui_font.clone(), |f| fonts.add(f));
+
+    let dhud_font = load_font_bytes(
+        search_paths,
+        &[
+            "resource/fonts/trebucbd.ttf",
+            "fonts/trebucbd.ttf",
+            "resource/fonts/trebuc.ttf",
+            "fonts/trebuc.ttf",
+        ],
+        &["trebucbd.ttf", "trebuc.ttf", "verdanab.ttf"],
+        &[
+            "/usr/share/fonts/truetype/msttcorefonts/Trebuchet_MS_Bold.ttf",
+            "/usr/share/fonts/truetype/msttcorefonts/Trebuchet_MS.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ],
+    )
+    .and_then(|bytes| Font::try_from_bytes(bytes).ok())
+    .map_or_else(|| engine_font.clone(), |f| fonts.add(f));
 
     let mut qfont0 = None;
     let mut qfont1 = None;
@@ -236,6 +302,8 @@ pub fn load_hud_fonts(
 
     HudFontResources {
         ui_font,
+        engine_font,
+        dhud_font,
         qfont0,
         qfont1,
         qfont2,
@@ -330,9 +398,352 @@ pub struct HudBuyMenuRoot;
 #[derive(Component)]
 pub struct HudBuyMenuText;
 
-/// Spawns `HUD_PRINTTALK`, `HUD_PRINTNOTIFY`, `developer 1`, and `~` `HUD_PRINTCONSOLE` overlay nodes.
+/// Maximum classic HL1/CS 1.6 `HUD` message channels (`1..=4`).
+pub const MAX_HUD_CHANNELS: usize = 4;
+/// Maximum simultaneous AMXX-style `DHUD` message slots.
+pub const MAX_DHUD_SLOTS: usize = 8;
+
+/// GoldSrc `TE_TEXTMESSAGE` / `CHudMessage` display animation modes (`cl_dll/message.cpp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextMessageEffect {
+    /// Classic fade-in -> hold -> fade-out (`effect = 0`).
+    #[default]
+    FadeInOut = 0,
+    /// Periodic `color2` highlight flicker (`effect = 1`).
+    Flicker = 1,
+    /// Per-character typewriter reveal with `fxtime` `color2 -> color1` scan tail (`effect = 2`).
+    Typewriter = 2,
+}
+
+/// Plugin / map `HUD` (`channels 1..=4`) or `DHUD` (`CreditsFont`) text event (`TE_TEXTMESSAGE` parity).
+#[derive(Event, Debug, Clone)]
+pub struct ClientHudMessageEvent {
+    /// Explicit channel `1..=4` for HUD messages; `None` selects an auto-slot or DHUD FIFO slot.
+    pub channel: Option<u8>,
+    /// `true` selects large bold `CreditsFont` (`DHUD`) and the 8-slot pool; `false` selects standard UI font.
+    pub is_dhud: bool,
+    pub text: String,
+    /// Normalized horizontal screen coordinate (`0.0..=1.0`, negative = centered).
+    pub x: f32,
+    /// Normalized vertical screen coordinate (`0.0..=1.0`, negative = centered).
+    pub y: f32,
+    pub effect: TextMessageEffect,
+    pub color1: Color,
+    pub color2: Color,
+    /// Seconds to fade in (`FadeInOut`/`Flicker`) or seconds per character (`Typewriter`).
+    pub fadein: f32,
+    pub fadeout: f32,
+    pub holdtime: f32,
+    /// Seconds for newly typed characters to transition from `color2` to `color1`.
+    pub fxtime: f32,
+}
+
+impl Default for ClientHudMessageEvent {
+    fn default() -> Self {
+        Self {
+            channel: Some(1),
+            is_dhud: false,
+            text: String::new(),
+            x: -1.0,
+            y: 0.65,
+            effect: TextMessageEffect::FadeInOut,
+            color1: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            color2: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            fadein: 0.25,
+            fadeout: 0.5,
+            holdtime: 3.0,
+            fxtime: 0.25,
+        }
+    }
+}
+
+/// Active timer state for a scheduled HUD or DHUD message.
+#[derive(Debug, Clone)]
+pub struct ActiveClientTextMessage {
+    pub msg: ClientHudMessageEvent,
+    pub elapsed: f32,
+    pub seed: u32,
+}
+
+/// Frame-evaluated split text for a HUD/DHUD channel slot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluatedClientText {
+    pub prefix: String,
+    pub prefix_color: Color,
+    pub tail: String,
+    pub tail_color: Color,
+}
+
+impl ActiveClientTextMessage {
+    /// Evaluates visibility, revealed prefix/tail substrings, and alpha at `self.elapsed`.
+    #[must_use]
+    pub fn evaluate(&self) -> Option<EvaluatedClientText> {
+        match self.msg.effect {
+            TextMessageEffect::FadeInOut | TextMessageEffect::Flicker => {
+                self.evaluate_fade_or_flicker()
+            }
+            TextMessageEffect::Typewriter => self.evaluate_typewriter(),
+        }
+    }
+
+    fn evaluate_fade_or_flicker(&self) -> Option<EvaluatedClientText> {
+        let c1 = self.msg.color1.to_srgba();
+        let c2 = self.msg.color2.to_srgba();
+        let fadein = self.msg.fadein.max(0.0);
+        let hold = self.msg.holdtime.max(0.0);
+        let fadeout = self.msg.fadeout.max(0.0);
+        let total = fadein + hold + fadeout;
+        if self.msg.text.is_empty() || self.elapsed >= total || total <= 0.0 {
+            return None;
+        }
+        let blend = if self.elapsed < fadein && fadein > 0.0 {
+            (self.elapsed / fadein).clamp(0.0, 1.0)
+        } else if self.elapsed < fadein + hold {
+            1.0
+        } else if fadeout > 0.0 {
+            ((total - self.elapsed) / fadeout).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let use_c2 = if self.msg.effect == TextMessageEffect::Flicker {
+            let tick = (self.elapsed * 30.0) as u32;
+            let hash = self
+                .seed
+                .wrapping_mul(747_796_405)
+                .wrapping_add(tick.wrapping_mul(2_891_336_453));
+            ((hash >> 16) % 100) < 12
+        } else {
+            false
+        };
+        let base = if use_c2 { c2 } else { c1 };
+        let color = Color::srgba(base.red, base.green, base.blue, base.alpha * blend);
+        Some(EvaluatedClientText {
+            prefix: self.msg.text.clone(),
+            prefix_color: color,
+            tail: String::new(),
+            tail_color: color,
+        })
+    }
+
+    fn evaluate_typewriter(&self) -> Option<EvaluatedClientText> {
+        let total_chars = self.msg.text.chars().count();
+        if total_chars == 0 {
+            return None;
+        }
+        let c1 = self.msg.color1.to_srgba();
+        let c2 = self.msg.color2.to_srgba();
+        let char_time = self.msg.fadein.max(0.0);
+        let scan_duration = char_time * total_chars as f32;
+        let hold = self.msg.holdtime.max(0.0);
+        let fadeout = self.msg.fadeout.max(0.0);
+        let total = scan_duration + hold + fadeout;
+        if self.elapsed >= total || total <= 0.0 {
+            return None;
+        }
+        let fade_alpha = if self.elapsed <= scan_duration + hold {
+            1.0
+        } else if fadeout > 0.0 {
+            ((total - self.elapsed) / fadeout).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let visible_chars = if char_time <= 0.0 {
+            total_chars
+        } else {
+            (((self.elapsed / char_time).floor() as usize) + 1).min(total_chars)
+        };
+        let tail_idx = visible_chars.saturating_sub(1);
+        let byte_before_tail = self
+            .msg
+            .text
+            .char_indices()
+            .nth(tail_idx)
+            .map_or(self.msg.text.len(), |(idx, _)| idx);
+        let byte_after_tail = self
+            .msg
+            .text
+            .char_indices()
+            .nth(visible_chars)
+            .map_or(self.msg.text.len(), |(idx, _)| idx);
+        let prefix = self.msg.text[..byte_before_tail].to_string();
+        let tail = self.msg.text[byte_before_tail..byte_after_tail].to_string();
+        let tail_age = if char_time > 0.0 {
+            (self.elapsed - (tail_idx as f32) * char_time).max(0.0)
+        } else {
+            self.elapsed
+        };
+        let fx = self.msg.fxtime.max(0.0);
+        let tail_blend = if fx > 0.0 && tail_age < fx {
+            (1.0 - (tail_age / fx)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let prefix_color = Color::srgba(c1.red, c1.green, c1.blue, c1.alpha * fade_alpha);
+        let tail_color = Color::srgba(
+            c1.red + (c2.red - c1.red) * tail_blend,
+            c1.green + (c2.green - c1.green) * tail_blend,
+            c1.blue + (c2.blue - c1.blue) * tail_blend,
+            (c1.alpha + (c2.alpha - c1.alpha) * tail_blend) * fade_alpha,
+        );
+        Some(EvaluatedClientText {
+            prefix,
+            prefix_color,
+            tail,
+            tail_color,
+        })
+    }
+}
+
+/// Manages 4 persistent `HUD` channel slots and up to 8 `DHUD` slots without per-frame allocations.
+#[derive(Resource, Debug, Default)]
+pub struct ClientHudMessagePool {
+    pub hud_channels: [Option<ActiveClientTextMessage>; MAX_HUD_CHANNELS],
+    pub dhud_slots: VecDeque<ActiveClientTextMessage>,
+    next_seed: u32,
+}
+
+impl ClientHudMessagePool {
+    /// Queues a `ClientHudMessageEvent` into its target HUD channel or DHUD slot.
+    pub fn push(&mut self, msg: ClientHudMessageEvent) {
+        self.next_seed = self.next_seed.wrapping_add(1);
+        let active = ActiveClientTextMessage {
+            msg,
+            elapsed: 0.0,
+            seed: self.next_seed,
+        };
+        if active.msg.is_dhud {
+            while self.dhud_slots.len() >= MAX_DHUD_SLOTS {
+                self.dhud_slots.pop_front();
+            }
+            self.dhud_slots.push_back(active);
+            return;
+        }
+        if let Some(ch) = active.msg.channel {
+            let idx = (ch.clamp(1, MAX_HUD_CHANNELS as u8) - 1) as usize;
+            self.hud_channels[idx] = Some(active);
+            return;
+        }
+        if let Some(slot) = self.hud_channels.iter_mut().find(|slot| {
+            slot.as_ref().is_some_and(|existing| {
+                (existing.msg.x - active.msg.x).abs() < 0.0001
+                    && (existing.msg.y - active.msg.y).abs() < 0.0001
+            })
+        }) {
+            *slot = Some(active);
+            return;
+        }
+        if let Some(empty) = self.hud_channels.iter_mut().find(|s| s.is_none()) {
+            *empty = Some(active);
+            return;
+        }
+        if let Some(oldest) = self.hud_channels.iter_mut().max_by(|a, b| {
+            let ea = a.as_ref().map_or(0.0, |m| m.elapsed);
+            let eb = b.as_ref().map_or(0.0, |m| m.elapsed);
+            ea.total_cmp(&eb)
+        }) {
+            *oldest = Some(active);
+        }
+    }
+
+    /// Advances active HUD and DHUD timers by `dt` seconds and expires completed entries.
+    pub fn tick(&mut self, dt: f32) {
+        for slot in &mut self.hud_channels {
+            if let Some(msg) = slot {
+                msg.elapsed += dt;
+                if msg.evaluate().is_none() {
+                    *slot = None;
+                }
+            }
+        }
+        self.dhud_slots.retain_mut(|msg| {
+            msg.elapsed += dt;
+            msg.evaluate().is_some()
+        });
+    }
+}
+
+#[derive(Component)]
+pub struct ClientTextContainerNode {
+    pub is_dhud: bool,
+    pub slot: usize,
+}
+
+#[derive(Component)]
+pub struct ClientTextPrefixSpan {
+    pub is_dhud: bool,
+    pub slot: usize,
+}
+
+#[derive(Component)]
+pub struct ClientTextTailSpan {
+    pub is_dhud: bool,
+    pub slot: usize,
+}
+
+fn spawn_client_text_slot(
+    commands: &mut Commands,
+    is_dhud: bool,
+    slot: usize,
+    font: Handle<Font>,
+    font_size: f32,
+) {
+    commands
+        .spawn((
+            ClientTextContainerNode { is_dhud, slot },
+            Text::new(""),
+            TextFont {
+                font: font.clone(),
+                font_size,
+                ..default()
+            },
+            TextLayout::new_with_justify(JustifyText::Center),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                ..default()
+            },
+            GlobalZIndex(if is_dhud { 73 } else { 72 }),
+            Visibility::Hidden,
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                ClientTextPrefixSpan { is_dhud, slot },
+                TextSpan::new(""),
+                TextFont {
+                    font: font.clone(),
+                    font_size,
+                    ..default()
+                },
+                TextColor::WHITE,
+            ));
+            parent.spawn((
+                ClientTextTailSpan { is_dhud, slot },
+                TextSpan::new(""),
+                TextFont {
+                    font,
+                    font_size,
+                    ..default()
+                },
+                TextColor::WHITE,
+            ));
+        });
+}
+
+/// Spawns `HUD_PRINTTALK`, `HUD_PRINTNOTIFY`, `developer 1`, `~` `HUD_PRINTCONSOLE`, and `HUD`/`DHUD` overlay nodes.
 #[allow(clippy::too_many_lines)]
-pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
+pub fn spawn_text_channel_nodes(
+    commands: &mut Commands,
+    font: Handle<Font>,
+    dhud_font: Handle<Font>,
+) {
+    for slot in 0..MAX_HUD_CHANNELS {
+        spawn_client_text_slot(commands, false, slot, font.clone(), 15.0);
+    }
+    for slot in 0..MAX_DHUD_SLOTS {
+        spawn_client_text_slot(commands, true, slot, dhud_font.clone(), 26.0);
+    }
     // 1. `HUD_PRINTTALK` bottom-left chat feed above Health bar (authentic GoldSrc saytext gold)
     commands
         .spawn(Node {
@@ -673,6 +1084,133 @@ pub fn process_hud_print_events_system(
     }
 }
 
+/// Updates pooled `HUD` (`channels 1..=4`) and `DHUD` (`CreditsFont`) text slots every frame.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_client_hud_messages_system(
+    time: Res<Time>,
+    mut events: EventReader<ClientHudMessageEvent>,
+    mut pool: ResMut<ClientHudMessagePool>,
+    windows: Query<&Window>,
+    mut containers: Query<(
+        &ClientTextContainerNode,
+        &mut Node,
+        &mut TextLayout,
+        &mut Visibility,
+    )>,
+    mut prefix_spans: Query<
+        (
+            &ClientTextPrefixSpan,
+            &mut TextSpan,
+            &mut TextFont,
+            &mut TextColor,
+        ),
+        Without<ClientTextTailSpan>,
+    >,
+    mut tail_spans: Query<
+        (
+            &ClientTextTailSpan,
+            &mut TextSpan,
+            &mut TextFont,
+            &mut TextColor,
+        ),
+        Without<ClientTextPrefixSpan>,
+    >,
+) {
+    for ev in events.read() {
+        pool.push(ev.clone());
+    }
+    pool.tick(time.delta_secs());
+
+    let (win_w, win_h) = windows
+        .get_single()
+        .map_or((1280.0, 720.0), |w| (w.width(), w.height()));
+    let hud_size = if win_h < 600.0 { 13.0 } else { 15.0 };
+    let dhud_size = if win_h >= 1024.0 {
+        28.0
+    } else if win_h >= 720.0 {
+        24.0
+    } else {
+        18.0
+    };
+
+    for (container, mut ui_node, mut layout, mut vis) in &mut containers {
+        let active = if container.is_dhud {
+            pool.dhud_slots.get(container.slot)
+        } else {
+            pool.hud_channels
+                .get(container.slot)
+                .and_then(Option::as_ref)
+        };
+        let Some(active) = active else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        let Some(_eval) = active.evaluate() else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+
+        let font_size = if container.is_dhud {
+            dhud_size
+        } else {
+            hud_size
+        };
+        let line_count = active.msg.text.lines().count().max(1) as f32;
+        let approx_h = line_count * font_size * 1.25;
+        let top_px = if active.msg.y < 0.0 {
+            (win_h * 0.5 - approx_h * 0.5).max(0.0)
+        } else {
+            (win_h - approx_h).max(0.0) * active.msg.y.clamp(0.0, 1.0)
+        };
+        ui_node.top = Val::Px(top_px);
+        if active.msg.x < 0.0 {
+            ui_node.left = Val::Px(0.0);
+            ui_node.width = Val::Percent(100.0);
+            layout.justify = JustifyText::Center;
+        } else {
+            let x_clamped = active.msg.x.clamp(0.0, 0.95);
+            ui_node.left = Val::Px(win_w * x_clamped);
+            ui_node.width = Val::Auto;
+            layout.justify = JustifyText::Left;
+        }
+        *vis = Visibility::Inherited;
+    }
+
+    for (span, mut text, mut font, mut color) in &mut prefix_spans {
+        let active = if span.is_dhud {
+            pool.dhud_slots.get(span.slot)
+        } else {
+            pool.hud_channels.get(span.slot).and_then(Option::as_ref)
+        };
+        font.font_size = if span.is_dhud { dhud_size } else { hud_size };
+        if let Some(eval) = active.and_then(ActiveClientTextMessage::evaluate) {
+            if **text != eval.prefix {
+                (**text).clone_from(&eval.prefix);
+            }
+            color.0 = eval.prefix_color;
+        } else if !text.is_empty() {
+            text.clear();
+        }
+    }
+
+    for (span, mut text, mut font, mut color) in &mut tail_spans {
+        let active = if span.is_dhud {
+            pool.dhud_slots.get(span.slot)
+        } else {
+            pool.hud_channels.get(span.slot).and_then(Option::as_ref)
+        };
+        font.font_size = if span.is_dhud { dhud_size } else { hud_size };
+        if let Some(eval) = active.and_then(ActiveClientTextMessage::evaluate) {
+            if **text != eval.tail {
+                (**text).clone_from(&eval.tail);
+            }
+            color.0 = eval.tail_color;
+        } else if !text.is_empty() {
+            text.clear();
+        }
+    }
+}
+
 fn push_console_line(console: &mut ConsoleOverlayState, line: &str) {
     for sub in line.lines() {
         if console.lines.len() >= MAX_CONSOLE_LINES {
@@ -697,6 +1235,7 @@ pub fn update_console_and_dev_hud_system(
     mut center_id: Option<ResMut<HudCenterId>>,
     mut reset_events: EventWriter<RoundResetEvent>,
     mut print_events: EventWriter<HudPrintEvent>,
+    mut hud_msg_events: EventWriter<ClientHudMessageEvent>,
     mut rules_state: ResMut<CsGameRulesState>,
     mut player_query: Query<(
         &mut PlayerController,
@@ -764,6 +1303,7 @@ pub fn update_console_and_dev_hud_system(
                             &mut rules_state,
                             &mut reset_events,
                             &mut print_events,
+                            &mut hud_msg_events,
                             player_opt,
                             &loc,
                         );
@@ -895,6 +1435,7 @@ fn execute_console_command(
     rules_state: &mut CsGameRulesState,
     reset_events: &mut EventWriter<RoundResetEvent>,
     print_events: &mut EventWriter<HudPrintEvent>,
+    hud_msg_events: &mut EventWriter<ClientHudMessageEvent>,
     mut player_opt: Option<(&mut PlayerController, Option<&mut PlayerWeaponInventory>)>,
     loc: &CsLocalizationResource,
 ) {
@@ -960,6 +1501,63 @@ fn execute_console_command(
                     duration: 5.0,
                 });
             }
+        }
+        "center_msg" => {
+            let body = cmd.strip_prefix("center_msg").unwrap_or("").trim();
+            let text = if body.is_empty() {
+                "Bomb has been planted!"
+            } else {
+                body
+            };
+            print_events.send(HudPrintEvent {
+                channel: HudPrintChannel::Center,
+                text: text.to_string(),
+                duration: 4.0,
+            });
+        }
+        "hud_msg" => {
+            let body = cmd.strip_prefix("hud_msg").unwrap_or("").trim();
+            let text = if body.is_empty() {
+                "DMG: -48 HP\nHUD Channel 1 Typewriter"
+            } else {
+                body
+            };
+            hud_msg_events.send(ClientHudMessageEvent {
+                channel: Some(1),
+                is_dhud: false,
+                text: text.to_string(),
+                x: 0.04,
+                y: 0.58,
+                effect: TextMessageEffect::Typewriter,
+                color1: Color::srgba(0.15, 0.95, 0.30, 0.95),
+                color2: Color::srgba(1.0, 1.0, 1.0, 1.0),
+                fadein: 0.04,
+                fadeout: 0.5,
+                holdtime: 3.0,
+                fxtime: 0.25,
+            });
+        }
+        "dhud_msg" => {
+            let body = cmd.strip_prefix("dhud_msg").unwrap_or("").trim();
+            let text = if body.is_empty() {
+                "HEADSHOT! +100% DHUD"
+            } else {
+                body
+            };
+            hud_msg_events.send(ClientHudMessageEvent {
+                channel: None,
+                is_dhud: true,
+                text: text.to_string(),
+                x: -1.0,
+                y: 0.20,
+                effect: TextMessageEffect::Typewriter,
+                color1: Color::srgba(0.15, 0.80, 1.0, 1.0),
+                color2: Color::srgba(1.0, 0.92, 0.35, 1.0),
+                fadein: 0.04,
+                fadeout: 0.6,
+                holdtime: 3.0,
+                fxtime: 0.30,
+            });
         }
         "sv_restart" | "sv_restartround" => {
             rules_state.rules.t_score = 0;
@@ -1669,5 +2267,72 @@ mod tests {
         let emitted: Vec<HudPrintEvent> = reader.read(events).cloned().collect();
         assert!(emitted.iter().any(|e| e.channel == HudPrintChannel::Center));
         assert!(!emitted.iter().any(|e| e.channel == HudPrintChannel::Notify));
+    }
+
+    #[test]
+    fn test_client_hud_message_typewriter_and_pool_channels() {
+        let mut pool = ClientHudMessagePool::default();
+        pool.push(ClientHudMessageEvent {
+            channel: Some(1),
+            is_dhud: false,
+            text: "ABCD".into(),
+            x: 0.1,
+            y: 0.5,
+            effect: TextMessageEffect::Typewriter,
+            color1: Color::srgba(0.0, 1.0, 0.0, 1.0),
+            color2: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            fadein: 0.1,
+            holdtime: 1.0,
+            fadeout: 0.2,
+            fxtime: 0.2,
+        });
+
+        let eval0 = pool.hud_channels[0]
+            .as_ref()
+            .and_then(ActiveClientTextMessage::evaluate)
+            .expect("char 1 revealed at t=0");
+        assert_eq!(eval0.prefix, "");
+        assert_eq!(eval0.tail, "A");
+
+        pool.tick(0.25);
+        let eval2 = pool.hud_channels[0]
+            .as_ref()
+            .and_then(ActiveClientTextMessage::evaluate)
+            .expect("3 chars revealed at t=0.25");
+        assert_eq!(eval2.prefix, "AB");
+        assert_eq!(eval2.tail, "C");
+
+        // Replacing channel 1 overwrites active message cleanly
+        pool.push(ClientHudMessageEvent {
+            channel: Some(1),
+            text: "NEW".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            pool.hud_channels[0].as_ref().map(|m| m.msg.text.as_str()),
+            Some("NEW")
+        );
+
+        // DHUD pool caps at MAX_DHUD_SLOTS (8) in FIFO order
+        for i in 0..10 {
+            pool.push(ClientHudMessageEvent {
+                channel: None,
+                is_dhud: true,
+                text: format!("D{i}"),
+                ..Default::default()
+            });
+        }
+        assert_eq!(pool.dhud_slots.len(), MAX_DHUD_SLOTS);
+        assert_eq!(pool.dhud_slots.front().unwrap().msg.text, "D2");
+        assert_eq!(pool.dhud_slots.back().unwrap().msg.text, "D9");
+    }
+
+    #[test]
+    fn test_engine_font_size_matches_tracker_scheme_thresholds() {
+        assert_eq!(HudFontResources::engine_font_size_for_height(480.0), 12.0);
+        assert_eq!(HudFontResources::engine_font_size_for_height(600.0), 13.0);
+        assert_eq!(HudFontResources::engine_font_size_for_height(768.0), 14.0);
+        assert_eq!(HudFontResources::engine_font_size_for_height(1080.0), 20.0);
+        assert_eq!(HudFontResources::engine_font_size_for_height(1440.0), 24.0);
     }
 }
