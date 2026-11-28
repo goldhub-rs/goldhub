@@ -1307,6 +1307,7 @@ pub fn weapon_drop_and_pickup_system(
                         weapon_id: Some(w_id),
                         ammo_caliber: None,
                         is_defuser: false,
+                        is_kevlar: false,
                     });
                     let empty_slot = inv.get_slot(s_idx).and_then(|d| d.id).is_none();
                     if empty_slot {

@@ -73,6 +73,7 @@ pub fn setup_level(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut bsp_materials: ResMut<Assets<bsp_material::GoldSrcBspMaterial>>,
+    mut sky_materials: ResMut<Assets<bsp_material::GoldSrcSkyMaterial>>,
     mut dyn_mats: ResMut<BspDynamicMaterials>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -245,7 +246,10 @@ pub fn setup_level(
 
             // 0. Spawn GoldSrc 6-sided Skybox cube
             let sky = sky_name.as_deref().unwrap_or("green");
-            skybox::spawn_skybox(&mut commands, &mut meshes, &mut materials, &mut images, sky);
+            let sky_cubemap =
+                skybox::spawn_skybox(&mut commands, &mut meshes, &mut materials, &mut images, sky);
+            let sky_mat_handle =
+                sky_materials.add(bsp_material::GoldSrcSkyMaterial { sky_cubemap });
 
             // 1. Create native GPU Image for Lightmap Atlas
             let mut lm_img = Image::new(
@@ -343,6 +347,23 @@ pub fn setup_level(
             let partitioned = to_bevy_submeshes(&mesh_buffer);
             for part in partitioned {
                 let mesh_handle = meshes.add(part.mesh);
+                let tex_name_check = texture_names
+                    .get(&part.material_id)
+                    .map_or("", String::as_str)
+                    .to_ascii_lowercase();
+                if tex_name_check == "sky" {
+                    let mut entity_cmds = commands.spawn((
+                        Mesh3d(mesh_handle),
+                        MeshMaterial3d(sky_mat_handle.clone()),
+                        Transform::from_xyz(0.0, 0.0, 0.0),
+                    ));
+                    if let Some(ref submodel) = part.submodel_id {
+                        entity_cmds.insert(crate::entity::BspSubmodelMesh {
+                            model: submodel.clone(),
+                        });
+                    }
+                    continue;
+                }
                 let key = (
                     part.material_id,
                     part.render_mode,

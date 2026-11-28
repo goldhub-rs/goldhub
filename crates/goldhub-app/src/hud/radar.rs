@@ -16,7 +16,7 @@ use goldhub_formats::codecs::AssetDecoder;
 use goldhub_formats::codecs::legacy::SpriteDecoder;
 
 use crate::audio::GameSearchPaths;
-use crate::combat::weapon::{DroppedWeapon, GrenadeProjectile, PlantedC4, WeaponId};
+use crate::combat::weapon::{DroppedWeapon, PlantedC4, WeaponId};
 use crate::player::{CameraControlMode, PlayerController};
 use crate::studio::world_entity::HostageEntity;
 use goldhub_game_cstrike::CsTeam;
@@ -35,11 +35,29 @@ pub const MAX_RADAR_BLIPS: usize = 32;
 const DOT_COLOR_HOSTAGE: RadarColor = RadarColor::rgba(70, 145, 255, 240);
 const DOT_COLOR_HOSTAGE_DEAD: RadarColor = RadarColor::rgba(255, 45, 35, 255);
 const DOT_COLOR_BOMB: RadarColor = RadarColor::rgba(255, 35, 25, 255);
+const DOT_COLOR_TEAMMATE: RadarColor = RadarColor::rgba(90, 225, 110, 240);
+const RADAR_DIAL_ADDITIVE_COLOR: Color =
+    Color::srgba(25.0 / 255.0, 75.0 / 255.0, 25.0 / 255.0, 1.0);
+
+/// `cl_radartype` cvar state (false = translucent additive `radar640.spr`, true = opaque `radaropaque640.spr`).
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct RadarCvarState {
+    pub opaque: bool,
+}
+
+/// Optional marker for networked/bot teammates rendered on the radar.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct RadarTeammate {
+    pub team: CsTeam,
+    pub is_dead: bool,
+    pub has_c4: bool,
+}
 
 /// Resource storing baked 8x8 glyph textures matching `radar.cpp` pixel masks.
 #[derive(Resource, Clone)]
 pub struct RadarAtlas {
     pub dial_texture: Handle<Image>,
+    pub opaque_texture: Option<Handle<Image>>,
     pub dot: Handle<Image>,
     pub above_t: Handle<Image>,
     pub below_t: Handle<Image>,
@@ -66,6 +84,7 @@ pub struct CsRadarPlugin;
 impl Plugin for CsRadarPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RadarDialBuffer>();
+        app.init_resource::<RadarCvarState>();
         app.add_systems(Startup, setup_classic_radar_system);
         app.add_systems(
             Update,
@@ -155,37 +174,38 @@ fn bake_mask_image(mask: [[u8; 8]; 8]) -> Image {
     )
 }
 
-/// Loads `sprites/radar640.spr` and turns intensity into additive green disc alpha,
+fn load_radar_spr_mask(path_rel: &str, search_paths: &GameSearchPaths) -> Option<Image> {
+    let path = crate::sprite::resolve_file_path(path_rel, search_paths)?;
+    let raw = fs::read(path).ok()?;
+    let sprite = SpriteDecoder.decode(&raw).ok()?;
+    let f0 = sprite.frames.first()?;
+    let mut mask = Vec::with_capacity(f0.rgba_pixels.len());
+    for chunk in f0.rgba_pixels.as_chunks::<4>().0 {
+        let lum = chunk[0].max(chunk[1]).max(chunk[2]);
+        let a = if lum > 6 { lum } else { 0 };
+        mask.extend_from_slice(&[255, 255, 255, a]);
+    }
+    Some(Image::new(
+        Extent3d {
+            width: f0.width,
+            height: f0.height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        mask,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    ))
+}
+
+/// Loads `sprites/radar640.spr` as a white-RGB alpha mask for `SPR_DrawAdditive(25, 75, 25)`,
 /// falling back cleanly to a synthesized 128x128 GoldSrc dial if the sprite file is missing.
 fn build_radar_dial_image(search_paths: &GameSearchPaths) -> Image {
-    if let Some(path) = crate::sprite::resolve_file_path("sprites/radar640.spr", search_paths)
-        && let Ok(raw) = fs::read(path)
-        && let Ok(sprite) = SpriteDecoder.decode(&raw)
-        && let Some(f0) = sprite.frames.first()
-    {
-        let mut tinted = Vec::with_capacity(f0.rgba_pixels.len());
-        for chunk in f0.rgba_pixels.as_chunks::<4>().0 {
-            let lum = chunk[0].max(chunk[1]).max(chunk[2]);
-            let r = ((u16::from(lum) * 45) / 255) as u8;
-            let g = ((u16::from(lum) * 185) / 255) as u8;
-            let b = ((u16::from(lum) * 45) / 255) as u8;
-            let a = if lum > 8 { lum.max(150) } else { 0 };
-            tinted.extend_from_slice(&[r, g, b, a]);
-        }
-        return Image::new(
-            Extent3d {
-                width: f0.width,
-                height: f0.height,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            tinted,
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::default(),
-        );
+    if let Some(img) = load_radar_spr_mask("sprites/radar640.spr", search_paths) {
+        return img;
     }
 
-    // Fallback synthesized 128x128 CS 1.6 circular green ring + crosshairs
+    // Fallback synthesized 128x128 CS 1.6 circular ring + crosshairs
     let size = RADAR_SIZE_PX as usize;
     let center = RADAR_RADIUS_PX - 0.5;
     let mut rgba = vec![0u8; size * size * 4];
@@ -196,14 +216,13 @@ fn build_radar_dial_image(search_paths: &GameSearchPaths) -> Image {
             let r = dx.hypot(dy);
             let idx = (y * size + x) * 4;
             if (r - 61.5).abs() <= 1.2 {
-                // Bright outer ring
-                rgba[idx..idx + 4].copy_from_slice(&[35, 150, 35, 210]);
+                rgba[idx..idx + 4].copy_from_slice(&[255, 255, 255, 220]);
             } else if r < 61.5 {
                 let on_crosshair = dx.abs() < 0.7 || dy.abs() < 0.7;
                 if on_crosshair && r > 6.0 {
-                    rgba[idx..idx + 4].copy_from_slice(&[30, 115, 30, 120]);
+                    rgba[idx..idx + 4].copy_from_slice(&[255, 255, 255, 140]);
                 } else {
-                    rgba[idx..idx + 4].copy_from_slice(&[15, 55, 15, 95]);
+                    rgba[idx..idx + 4].copy_from_slice(&[255, 255, 255, 90]);
                 }
             }
         }
@@ -225,8 +244,11 @@ fn setup_classic_radar_system(
     mut commands: Commands,
     search_paths: Res<GameSearchPaths>,
     mut images: ResMut<Assets<Image>>,
+    mut additive_mats: ResMut<Assets<super::HudAdditiveMaterial>>,
 ) {
     let dial_texture = images.add(build_radar_dial_image(&search_paths));
+    let opaque_texture =
+        load_radar_spr_mask("sprites/radaropaque640.spr", &search_paths).map(|img| images.add(img));
 
     // Exact 4x4 centered dot (`DrawRadarDot`, radar.cpp:638-640)
     let dot_mask = [
@@ -275,6 +297,7 @@ fn setup_classic_radar_system(
 
     let atlas = RadarAtlas {
         dial_texture: dial_texture.clone(),
+        opaque_texture,
         dot: images.add(bake_mask_image(dot_mask)),
         above_t: images.add(bake_mask_image(above_t_mask)),
         below_t: images.add(bake_mask_image(below_t_mask)),
@@ -285,11 +308,14 @@ fn setup_classic_radar_system(
     commands
         .spawn((
             HudRadarRoot,
-            ImageNode::new(dial_texture),
+            MaterialNode(additive_mats.add(super::HudAdditiveMaterial::new(
+                dial_texture,
+                RADAR_DIAL_ADDITIVE_COLOR,
+            ))),
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(16.0),
-                left: Val::Px(16.0),
+                top: Val::Px(0.0),
+                left: Val::Px(0.0),
                 width: Val::Px(RADAR_SIZE_PX),
                 height: Val::Px(RADAR_SIZE_PX),
                 ..default()
@@ -297,19 +323,6 @@ fn setup_classic_radar_system(
             GlobalZIndex(25),
         ))
         .with_children(|dial| {
-            // Local player center marker (small subtle cross center pip)
-            dial.spawn((
-                ImageNode::new(atlas.dot.clone()).with_color(Color::srgba(0.65, 1.0, 0.65, 0.75)),
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(RADAR_RADIUS_PX - 4.0),
-                    top: Val::Px(RADAR_RADIUS_PX - 4.0),
-                    width: Val::Px(8.0),
-                    height: Val::Px(8.0),
-                    ..default()
-                },
-            ));
-
             // Pre-allocated zero-alloc blip pool (32 reusable UI ImageNodes)
             for idx in 0..MAX_RADAR_BLIPS {
                 dial.spawn((
@@ -329,41 +342,66 @@ fn setup_classic_radar_system(
         });
 }
 
-/// Translates CS 1.6 world entities (Hostages, T C4 carried/dropped/planted, Explosives) into `RadarMarkerIr`.
+/// Translates CS 1.6 world entities (Teammates, CT Hostages, T C4 carried/dropped/planted) into `RadarMarkerIr`.
 fn cs_gather_radar_markers_system(
     time: Res<Time>,
     mut buffer: ResMut<RadarDialBuffer>,
     player_query: Query<&PlayerController>,
+    teammate_query: Query<(&GlobalTransform, &RadarTeammate)>,
     hostage_query: Query<(&GlobalTransform, &HostageEntity)>,
-    grenade_query: Query<(&GlobalTransform, &GrenadeProjectile)>,
     planted_c4_query: Query<&GlobalTransform, With<PlantedC4>>,
     dropped_c4_query: Query<(&GlobalTransform, &DroppedWeapon)>,
 ) {
     buffer.markers.clear();
+    let Ok(player) = player_query.get_single() else {
+        return;
+    };
+    if player.health <= 0.0 {
+        return;
+    }
     let flash_on = ((time.elapsed_secs() * 5.0) as u32).is_multiple_of(2);
-    let is_terrorist = player_query
-        .get_single()
-        .is_ok_and(|p| p.team == CsTeam::Terrorist);
+    let is_terrorist = player.team == CsTeam::Terrorist;
+    let is_ct = player.team == CsTeam::CounterTerrorist;
 
-    // 1. Hostage markers (CT team radar logic from `radar.cpp:372-392`)
-    for (ht, hostage) in &hostage_query {
-        let pos = ht.translation();
-        // Convert Bevy (X, Y, Z) -> GoldSrc (X=Bevy.x, Y=-Bevy.z, Z=Bevy.y)
-        let world_pos = [pos.x, -pos.z, pos.y];
-        let (color, visible) = if hostage.is_dead {
-            (DOT_COLOR_HOSTAGE_DEAD, flash_on)
+    // 1. Teammate blips & C4 carrier tracking (`radar.cpp`)
+    for (tm_tf, tm) in &teammate_query {
+        if tm.is_dead || tm.team != player.team {
+            continue;
+        }
+        let pos = tm_tf.translation();
+        let (color, visible) = if is_terrorist && tm.has_c4 {
+            (DOT_COLOR_BOMB, flash_on)
         } else {
-            (DOT_COLOR_HOSTAGE, true)
+            (DOT_COLOR_TEAMMATE, true)
         };
         buffer.markers.push(RadarMarkerIr {
-            world_pos,
+            world_pos: [pos.x, -pos.z, pos.y],
             color,
             force_glyph: None,
             visible,
         });
     }
 
-    // 2. Terrorist Radar: dropped or planted C4 objective tracking (`radar.cpp`)
+    // 2. Hostage markers (CT-only radar logic from `radar.cpp:372-392`)
+    if is_ct {
+        for (ht, hostage) in &hostage_query {
+            let pos = ht.translation();
+            let world_pos = [pos.x, -pos.z, pos.y];
+            let (color, visible) = if hostage.is_dead {
+                (DOT_COLOR_HOSTAGE_DEAD, flash_on)
+            } else {
+                (DOT_COLOR_HOSTAGE, true)
+            };
+            buffer.markers.push(RadarMarkerIr {
+                world_pos,
+                color,
+                force_glyph: None,
+                visible,
+            });
+        }
+    }
+
+    // 3. Terrorist Radar: dropped or planted C4 objective tracking (`radar.cpp`)
     if is_terrorist {
         for c4_t in &planted_c4_query {
             let pos = c4_t.translation();
@@ -386,33 +424,31 @@ fn cs_gather_radar_markers_system(
             }
         }
     }
-
-    // 3. Thrown HE / active explosives tracking (bright flashing warning pip)
-    for (gt, _) in &grenade_query {
-        let pos = gt.translation();
-        buffer.markers.push(RadarMarkerIr {
-            world_pos: [pos.x, -pos.z, pos.y],
-            color: DOT_COLOR_BOMB,
-            force_glyph: Some(RadarGlyphKind::Cross),
-            visible: flash_on,
-        });
-    }
 }
 
 /// Projects `RadarMarkerIr` entries onto the pre-allocated HUD blip pool in-place.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_radar_blips_system(
     mode: Res<CameraControlMode>,
     atlas_opt: Option<Res<RadarAtlas>>,
+    cvar: Res<RadarCvarState>,
+    mut additive_mats_opt: Option<ResMut<Assets<super::HudAdditiveMaterial>>>,
     buffer: Res<RadarDialBuffer>,
     player_query: Query<&PlayerController>,
-    mut root_query: Query<&mut Visibility, (With<HudRadarRoot>, Without<HudRadarBlip>)>,
+    mut root_query: Query<
+        (&MaterialNode<super::HudAdditiveMaterial>, &mut Visibility),
+        (With<HudRadarRoot>, Without<HudRadarBlip>),
+    >,
     mut blip_query: Query<
         (&HudRadarBlip, &mut ImageNode, &mut Node, &mut Visibility),
         Without<HudRadarRoot>,
     >,
 ) {
-    let show_radar = *mode == CameraControlMode::Player;
-    for mut root_vis in &mut root_query {
+    let Ok(player) = player_query.get_single() else {
+        return;
+    };
+    let show_radar = *mode == CameraControlMode::Player && player.health > 0.0;
+    for (mat_node, mut root_vis) in &mut root_query {
         let target = if show_radar {
             Visibility::Inherited
         } else {
@@ -421,6 +457,19 @@ fn update_radar_blips_system(
         if *root_vis != target {
             *root_vis = target;
         }
+        if show_radar
+            && let (Some(atlas), Some(mats)) =
+                (atlas_opt.as_ref(), additive_mats_opt.as_deref_mut())
+        {
+            let tex = if cvar.opaque
+                && let Some(ref op) = atlas.opaque_texture
+            {
+                op
+            } else {
+                &atlas.dial_texture
+            };
+            super::set_additive_mat(mats, &mat_node.0, Some(tex), None, None);
+        }
     }
 
     if !show_radar {
@@ -428,9 +477,6 @@ fn update_radar_blips_system(
     }
 
     let Some(atlas) = atlas_opt else {
-        return;
-    };
-    let Ok(player) = player_query.get_single() else {
         return;
     };
 

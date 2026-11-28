@@ -51,6 +51,8 @@ pub struct PlayerController {
     pub armor: f32,
     pub has_helmet: bool,
     pub has_defuser: bool,
+    pub has_nvg: bool,
+    pub nvg_on: bool,
     pub is_vip: bool,
     pub money: i32,
     pub team: goldhub_game_cstrike::CsTeam,
@@ -89,6 +91,8 @@ impl Default for PlayerController {
             armor: 100.0,
             has_helmet: true,
             has_defuser: false,
+            has_nvg: false,
+            nvg_on: false,
             is_vip: false,
             money: 16000,
             team: goldhub_game_cstrike::CsTeam::Terrorist,
@@ -562,11 +566,20 @@ fn setup_speedometer_hud(mut commands: Commands) {
 
 fn update_speedometer_system(
     player_query: Query<&PlayerController>,
-    mut text_query: Query<(&mut Text, &InheritedVisibility), With<SpeedometerText>>,
+    font_res: Option<Res<crate::hud::text_channels::HudFontResources>>,
+    mut text_query: Query<(&mut Text, &mut TextFont, &InheritedVisibility), With<SpeedometerText>>,
 ) {
     if let Ok(player) = player_query.get_single() {
         let spd = player.sim.current.horizontal_speed();
-        for (mut text, vis) in &mut text_query {
+        let engine_font = font_res.as_ref().map(|f| f.engine_font.clone());
+        for (mut text, mut font, vis) in &mut text_query {
+            if let Some(ref ef) = engine_font
+                && font.font != *ef
+            {
+                font.font = ef.clone();
+                font.font_size = 13.5;
+                font.font_smoothing = bevy::text::FontSmoothing::None;
+            }
             if !vis.get() {
                 continue;
             }

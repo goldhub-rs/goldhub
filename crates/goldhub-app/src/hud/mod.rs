@@ -1,5 +1,6 @@
 //! Classic Counter-Strike 1.6 HUD (Health, Armor, Ammo, Timer, DrawWList Weapon Menu, and Dynamic Crosshair).
 
+use bevy::asset::load_internal_asset;
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -21,6 +22,75 @@ use crate::sprite::resolve_file_path;
 pub mod radar;
 pub mod text_channels;
 
+mod additive_material {
+    #![allow(dead_code)]
+    use bevy::prelude::*;
+    use bevy::render::render_resource::{
+        AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState,
+        RenderPipelineDescriptor, ShaderRef, ShaderType,
+    };
+    use bevy::ui::UiMaterialKey;
+
+    pub const HUD_ADDITIVE_SHADER_HANDLE: Handle<Shader> =
+        Handle::weak_from_u128(0x0090_1d52_cb59_0002_dead_beef_0002);
+
+    #[derive(ShaderType, Debug, Clone, Copy, Default)]
+    pub struct HudAdditiveUniform {
+        pub color: LinearRgba,
+        pub uv_rect: Vec4,
+    }
+
+    /// Classic CS 1.6 `SPR_ADDITIVE` (`GL_SRC_ALPHA, GL_ONE`) UI material for `640hud*.spr` sprites.
+    #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+    pub struct HudAdditiveMaterial {
+        #[uniform(0)]
+        pub uniform: HudAdditiveUniform,
+        #[texture(1)]
+        #[sampler(2)]
+        pub texture: Handle<Image>,
+    }
+
+    impl HudAdditiveMaterial {
+        #[must_use]
+        pub fn new(texture: Handle<Image>, color: Color) -> Self {
+            Self {
+                uniform: HudAdditiveUniform {
+                    color: LinearRgba::from(color),
+                    uv_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
+                },
+                texture,
+            }
+        }
+    }
+
+    impl UiMaterial for HudAdditiveMaterial {
+        fn fragment_shader() -> ShaderRef {
+            HUD_ADDITIVE_SHADER_HANDLE.into()
+        }
+
+        fn specialize(descriptor: &mut RenderPipelineDescriptor, _key: UiMaterialKey<Self>) {
+            if let Some(fragment) = descriptor.fragment.as_mut()
+                && let Some(Some(target)) = fragment.targets.first_mut()
+            {
+                target.blend = Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::SrcAlpha,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                });
+            }
+        }
+    }
+}
+
+pub use additive_material::{HUD_ADDITIVE_SHADER_HANDLE, HudAdditiveMaterial};
+
 /// Classic CS 1.6 semi-transparent additive-feel glowing amber HUD tint (`RGB_YELLOWISH = 255, 160, 0`).
 const CS_HUD_AMBER: Color = Color::srgba(1.0, 160.0 / 255.0, 0.0, 0.62);
 const CS_HUD_RED: Color = Color::srgba(1.0, 16.0 / 255.0, 16.0 / 255.0, 0.90);
@@ -29,17 +99,88 @@ const CS_HUD_C4_GREEN: Color = Color::srgba(0.0, 165.0 / 255.0, 0.0, 0.82);
 const CS_HUD_BARTIME_ORANGE: Color = Color::srgb(1.0, 140.0 / 255.0, 0.0);
 const MAX_CARDS_PER_COL: usize = 6;
 
-/// Event fired when player acquires weapons, ammo, or defusal equipment (CHudHistoryResource parity).
+#[inline]
+fn set_additive_mat(
+    mats: &mut Assets<HudAdditiveMaterial>,
+    handle: &Handle<HudAdditiveMaterial>,
+    texture: Option<&Handle<Image>>,
+    color: Option<Color>,
+    uv_rect: Option<Vec4>,
+) {
+    if let Some(mat) = mats.get_mut(handle) {
+        if let Some(tex) = texture
+            && mat.texture != *tex
+        {
+            mat.texture = tex.clone();
+        }
+        if let Some(col) = color {
+            let lin = LinearRgba::from(col);
+            if mat.uniform.color != lin {
+                mat.uniform.color = lin;
+            }
+        }
+        if let Some(uv) = uv_rect
+            && mat.uniform.uv_rect != uv
+        {
+            mat.uniform.uv_rect = uv;
+        }
+    }
+}
+
+/// Event fired to append a killfeed entry (`CHudDeathNotice` parity).
+#[derive(Event, Debug, Clone)]
+pub struct DeathNoticeEvent {
+    pub killer: String,
+    pub killer_team: goldhub_game_cstrike::CsTeam,
+    pub victim: String,
+    pub victim_team: goldhub_game_cstrike::CsTeam,
+    pub weapon: String,
+    pub headshot: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeathNoticeEntry {
+    pub text: String,
+    pub color: Color,
+    pub lifetime: f32,
+}
+
+#[derive(Resource, Default)]
+pub struct HudDeathNoticePool {
+    pub entries: Vec<DeathNoticeEntry>,
+}
+
+#[derive(Component)]
+pub struct HudDeathNoticeRow(pub usize);
+
+#[derive(Component)]
+pub struct HudScoreboardRoot;
+
+#[derive(Component)]
+pub struct HudScoreboardBody;
+
+#[derive(Component)]
+pub struct HudNvgOverlay;
+
+/// Triggered on `#Not_Enough_Money` (`CHudMoney::BlinkAcct` parity).
+#[derive(Resource, Default, Debug)]
+pub struct HudBlinkAcct {
+    pub timer: f32,
+}
+
+/// Event fired when player acquires weapons, ammo, armor, or defusal equipment (`CHudHistoryResource` parity).
 #[derive(Event, Debug, Clone)]
 pub struct ItemPickupEvent {
     pub weapon_id: Option<WeaponId>,
     pub ammo_caliber: Option<AmmoCaliber>,
     pub is_defuser: bool,
+    pub is_kevlar: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct PickupHistoryEntry {
     pub image: Handle<Image>,
+    pub size: Vec2,
     pub lifetime: f32,
 }
 
@@ -58,6 +199,17 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
+        if app.world().contains_resource::<Assets<Shader>>() {
+            load_internal_asset!(
+                app,
+                HUD_ADDITIVE_SHADER_HANDLE,
+                "hud_additive.wgsl",
+                Shader::from_wgsl
+            );
+            app.add_plugins(UiMaterialPlugin::<HudAdditiveMaterial>::default());
+        } else {
+            app.insert_resource(Assets::<HudAdditiveMaterial>::default());
+        }
         app.init_resource::<text_channels::DeveloperMode>();
         app.init_resource::<text_channels::ConsoleOverlayState>();
         app.init_resource::<text_channels::HudFeedState>();
@@ -66,9 +218,14 @@ impl Plugin for HudPlugin {
         app.init_resource::<text_channels::ClientHudMessagePool>();
         app.init_resource::<crate::combat::BuyMenuState>();
         app.init_resource::<HudHistoryResource>();
+        app.init_resource::<HudDeathNoticePool>();
+        app.init_resource::<HudBlinkAcct>();
+        app.init_resource::<CrosshairCvars>();
+        app.init_resource::<CrosshairDynamicState>();
         app.add_event::<text_channels::HudPrintEvent>();
         app.add_event::<text_channels::ClientHudMessageEvent>();
         app.add_event::<ItemPickupEvent>();
+        app.add_event::<DeathNoticeEvent>();
         app.add_plugins(radar::CsRadarPlugin);
         app.add_systems(Startup, setup_cs_hud);
         app.add_systems(
@@ -91,6 +248,9 @@ impl Plugin for HudPlugin {
                 update_hud_weapon_menu_system,
                 update_hud_bartime_and_flash_system,
                 update_hud_pickup_history_system,
+                update_hud_death_notice_system,
+                update_hud_scoreboard_system,
+                update_hud_nightvision_system,
                 update_dynamic_crosshair_system,
             ),
         );
@@ -124,6 +284,9 @@ pub struct HudAtlas {
     pub divider: Handle<Image>,
     pub cross: Handle<Image>,
     pub suit_full: Handle<Image>,
+    pub suit_empty: Handle<Image>,
+    pub suithelmet_full: Handle<Image>,
+    pub suithelmet_empty: Handle<Image>,
     pub flash_empty: Handle<Image>,
     pub flash_full: Handle<Image>,
     pub flash_beam: Handle<Image>,
@@ -224,6 +387,12 @@ pub struct HudSlotCardAmmoFill(pub u8, pub usize);
 pub struct HudHealthCrossIcon;
 
 #[derive(Component)]
+pub struct HudArmorSuitEmpty;
+
+#[derive(Component)]
+pub struct HudArmorSuitFull;
+
+#[derive(Component)]
 pub struct HudHealthDigit(pub usize);
 
 #[derive(Component)]
@@ -275,7 +444,43 @@ pub struct CrosshairRight;
 pub struct CrosshairRoot;
 
 const CROSSHAIR_LINE_LEN: f32 = 9.0;
-const CROSSHAIR_LINE_THICK: f32 = 2.0;
+const CROSSHAIR_LINE_THICK: f32 = 1.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CrosshairSize {
+    #[default]
+    Auto,
+    Small,
+    Medium,
+    Large,
+}
+
+/// CS 1.6 crosshair console variables (`cl_crosshair_size`, `cl_crosshair_color`, `cl_crosshair_translucent`).
+#[derive(Resource, Debug, Clone)]
+pub struct CrosshairCvars {
+    pub size: CrosshairSize,
+    pub color: Color,
+    pub translucent: bool,
+}
+
+impl Default for CrosshairCvars {
+    fn default() -> Self {
+        Self {
+            size: CrosshairSize::Auto,
+            color: Color::srgba(50.0 / 255.0, 250.0 / 255.0, 50.0 / 255.0, 200.0 / 255.0),
+            translucent: true,
+        }
+    }
+}
+
+/// CS 1.6 100Hz dynamic crosshair expansion/decay state (`Distances[30][2]` parity).
+#[derive(Resource, Default, Debug)]
+pub struct CrosshairDynamicState {
+    pub distance: f32,
+    pub last_clip: i32,
+    pub last_weapon: Option<WeaponId>,
+    pub accum_dt: f32,
+}
 
 #[inline]
 fn digit_at_and_visible(
@@ -729,15 +934,14 @@ fn setup_cs_hud(
     search_paths: Res<GameSearchPaths>,
     mut images: ResMut<Assets<Image>>,
     mut fonts: ResMut<Assets<Font>>,
+    mut additive_mats: ResMut<Assets<HudAdditiveMaterial>>,
 ) {
     let loc_res = text_channels::CsLocalizationResource::load_from_search_paths(&search_paths);
     let font_res = text_channels::load_hud_fonts(&search_paths, &mut fonts);
-    let ui_font = font_res.ui_font.clone();
     let engine_font = font_res.engine_font.clone();
-    let dhud_font = font_res.dhud_font.clone();
+    text_channels::spawn_text_channel_nodes(&mut commands, &font_res);
     commands.insert_resource(loc_res);
     commands.insert_resource(font_res);
-    text_channels::spawn_text_channel_nodes(&mut commands, ui_font, dhud_font);
     let atlas_opt = (|| {
         let mut sheet_cache: HashMap<&'static str, (Vec<u8>, u32, u32)> = HashMap::new();
         let (mask_rgba, hud7_w, _) = load_hud_mask_rgba(
@@ -768,6 +972,9 @@ fn setup_cs_hud(
         let divider = images.add(extract_sub_image(&mask_rgba, hud7_w, 240, 0, 2, 25));
         let cross = images.add(extract_sub_image(&mask_rgba, hud7_w, 48, 25, 24, 24));
         let suit_full = images.add(extract_sub_image(&mask_rgba, hud7_w, 0, 25, 24, 24));
+        let suit_empty = images.add(extract_sub_image(&mask_rgba, hud7_w, 24, 25, 24, 24));
+        let suithelmet_full = images.add(extract_sub_image(&mask_rgba, hud7_w, 0, 124, 24, 24));
+        let suithelmet_empty = images.add(extract_sub_image(&mask_rgba, hud7_w, 24, 124, 24, 24));
         let flash_empty = images.add(extract_sub_image(&mask_rgba, hud7_w, 112, 25, 32, 32));
         let flash_full = images.add(extract_sub_image(&mask_rgba, hud7_w, 160, 25, 32, 32));
         let flash_beam = images.add(extract_sub_image(&mask_rgba, hud7_w, 144, 25, 16, 32));
@@ -852,6 +1059,9 @@ fn setup_cs_hud(
             divider,
             cross,
             suit_full,
+            suit_empty,
+            suithelmet_full,
+            suithelmet_empty,
             flash_empty,
             flash_full,
             flash_beam,
@@ -877,13 +1087,13 @@ fn setup_cs_hud(
     if let Some(atlas) = atlas_opt {
         commands.insert_resource(atlas.clone());
 
-        // 1. Bottom-Left: Health Row (Cross + 3 digits, no leading zeros)
+        // 1. Bottom-Left: Health Row (`left: 12px`, Cross + 3 digits, no leading zeros)
         commands
             .spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     bottom: Val::Px(12.0),
-                    left: Val::Px(32.0),
+                    left: Val::Px(12.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     column_gap: Val::Px(2.0),
@@ -894,7 +1104,10 @@ fn setup_cs_hud(
             .with_children(|parent| {
                 parent.spawn((
                     HudHealthCrossIcon,
-                    ImageNode::new(atlas.cross.clone()).with_color(CS_HUD_AMBER),
+                    MaterialNode(
+                        additive_mats
+                            .add(HudAdditiveMaterial::new(atlas.cross.clone(), CS_HUD_AMBER)),
+                    ),
                     Node {
                         width: Val::Px(24.0),
                         height: Val::Px(24.0),
@@ -905,7 +1118,10 @@ fn setup_cs_hud(
                     let d = usize::from(i == 0);
                     parent.spawn((
                         HudHealthDigit(i),
-                        ImageNode::new(atlas.digits[d].clone()).with_color(CS_HUD_AMBER),
+                        MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                            atlas.digits[d].clone(),
+                            CS_HUD_AMBER,
+                        ))),
                         Node {
                             width: Val::Px(20.0),
                             height: Val::Px(25.0),
@@ -915,13 +1131,13 @@ fn setup_cs_hud(
                 }
             });
 
-        // 2. Bottom-Left: Armor Row (Suit icon + 3 digits, driven by player.armor)
+        // 2. Bottom-Left: Armor Row (`left: 100px`, Suit + Helmet drain gauge + 3 digits)
         commands
             .spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     bottom: Val::Px(12.0),
-                    left: Val::Px(150.0),
+                    left: Val::Px(100.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     column_gap: Val::Px(2.0),
@@ -930,19 +1146,54 @@ fn setup_cs_hud(
                 GlobalZIndex(25),
             ))
             .with_children(|parent| {
-                parent.spawn((
-                    ImageNode::new(atlas.suit_full.clone()).with_color(CS_HUD_AMBER),
-                    Node {
+                parent
+                    .spawn(Node {
                         width: Val::Px(24.0),
                         height: Val::Px(24.0),
+                        position_type: PositionType::Relative,
                         ..default()
-                    },
-                ));
+                    })
+                    .with_children(|gauge| {
+                        gauge.spawn((
+                            HudArmorSuitEmpty,
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.suit_empty.clone(),
+                                CS_HUD_AMBER,
+                            ))),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                width: Val::Px(24.0),
+                                height: Val::Px(24.0),
+                                ..default()
+                            },
+                        ));
+                        gauge.spawn((
+                            HudArmorSuitFull,
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.suit_full.clone(),
+                                CS_HUD_AMBER,
+                            ))),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                bottom: Val::Px(0.0),
+                                width: Val::Px(24.0),
+                                height: Val::Px(0.0),
+                                ..default()
+                            },
+                            Visibility::Hidden,
+                        ));
+                    });
                 for i in 0..3 {
                     let d = usize::from(i == 0);
                     parent.spawn((
                         HudArmorDigit(i),
-                        ImageNode::new(atlas.digits[d].clone()).with_color(CS_HUD_AMBER),
+                        MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                            atlas.digits[d].clone(),
+                            CS_HUD_AMBER,
+                        ))),
                         Node {
                             width: Val::Px(20.0),
                             height: Val::Px(25.0),
@@ -952,126 +1203,164 @@ fn setup_cs_hud(
                 }
             });
 
-        // 3. Bottom-Center: Round / C4 Countdown Timer (stopwatch + M:SS)
+        // 3. Bottom-Center: Round / C4 Countdown Timer (stopwatch + MM:SS inside 114px box)
         commands
             .spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     bottom: Val::Px(12.0),
                     width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Row,
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
-                    column_gap: Val::Px(4.0),
                     ..default()
                 },
                 GlobalZIndex(25),
             ))
-            .with_children(|parent| {
-                parent.spawn((
-                    HudTimerStopwatch,
-                    ImageNode::new(atlas.stopwatch.clone()).with_color(CS_HUD_AMBER),
-                    Node {
-                        width: Val::Px(24.0),
-                        height: Val::Px(24.0),
-                        margin: UiRect::right(Val::Px(4.0)),
-                        ..default()
-                    },
-                ));
-                parent.spawn((
-                    HudTimerDigit(0),
-                    ImageNode::new(atlas.digits[1].clone()).with_color(CS_HUD_AMBER),
-                    Node {
-                        width: Val::Px(20.0),
-                        height: Val::Px(25.0),
-                        ..default()
-                    },
-                ));
-                parent
+            .with_children(|center| {
+                center
                     .spawn(Node {
-                        flex_direction: FlexDirection::Column,
-                        justify_content: JustifyContent::SpaceEvenly,
-                        height: Val::Px(18.0),
-                        padding: UiRect::horizontal(Val::Px(2.0)),
+                        width: Val::Px(114.0),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
                         ..default()
                     })
-                    .with_children(|colon| {
-                        colon.spawn((
-                            HudTimerColonDot,
-                            BackgroundColor(CS_HUD_AMBER),
+                    .with_children(|parent| {
+                        parent.spawn((
+                            HudTimerStopwatch,
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.stopwatch.clone(),
+                                CS_HUD_AMBER,
+                            ))),
                             Node {
-                                width: Val::Px(3.0),
-                                height: Val::Px(3.0),
+                                width: Val::Px(24.0),
+                                height: Val::Px(24.0),
+                                margin: UiRect::right(Val::Px(3.0)),
                                 ..default()
                             },
                         ));
-                        colon.spawn((
-                            HudTimerColonDot,
-                            BackgroundColor(CS_HUD_AMBER),
+                        parent.spawn((
+                            HudTimerDigit(0),
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.digits[0].clone(),
+                                CS_HUD_AMBER,
+                            ))),
                             Node {
-                                width: Val::Px(3.0),
-                                height: Val::Px(3.0),
+                                width: Val::Px(20.0),
+                                height: Val::Px(25.0),
+                                ..default()
+                            },
+                            Visibility::Hidden,
+                        ));
+                        parent.spawn((
+                            HudTimerDigit(1),
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.digits[2].clone(),
+                                CS_HUD_AMBER,
+                            ))),
+                            Node {
+                                width: Val::Px(20.0),
+                                height: Val::Px(25.0),
+                                ..default()
+                            },
+                        ));
+                        parent
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Column,
+                                justify_content: JustifyContent::SpaceBetween,
+                                height: Val::Px(15.0),
+                                padding: UiRect::horizontal(Val::Px(2.0)),
+                                ..default()
+                            })
+                            .with_children(|colon| {
+                                colon.spawn((
+                                    HudTimerColonDot,
+                                    BackgroundColor(CS_HUD_AMBER),
+                                    Node {
+                                        width: Val::Px(2.0),
+                                        height: Val::Px(2.0),
+                                        ..default()
+                                    },
+                                ));
+                                colon.spawn((
+                                    HudTimerColonDot,
+                                    BackgroundColor(CS_HUD_AMBER),
+                                    Node {
+                                        width: Val::Px(2.0),
+                                        height: Val::Px(2.0),
+                                        ..default()
+                                    },
+                                ));
+                            });
+                        parent.spawn((
+                            HudTimerDigit(2),
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.digits[0].clone(),
+                                CS_HUD_AMBER,
+                            ))),
+                            Node {
+                                width: Val::Px(20.0),
+                                height: Val::Px(25.0),
+                                ..default()
+                            },
+                        ));
+                        parent.spawn((
+                            HudTimerDigit(3),
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.digits[0].clone(),
+                                CS_HUD_AMBER,
+                            ))),
+                            Node {
+                                width: Val::Px(20.0),
+                                height: Val::Px(25.0),
                                 ..default()
                             },
                         ));
                     });
-                parent.spawn((
-                    HudTimerDigit(1),
-                    ImageNode::new(atlas.digits[4].clone()).with_color(CS_HUD_AMBER),
-                    Node {
-                        width: Val::Px(20.0),
-                        height: Val::Px(25.0),
-                        ..default()
-                    },
-                ));
-                parent.spawn((
-                    HudTimerDigit(2),
-                    ImageNode::new(atlas.digits[5].clone()).with_color(CS_HUD_AMBER),
-                    Node {
-                        width: Val::Px(20.0),
-                        height: Val::Px(25.0),
-                        ..default()
-                    },
-                ));
             });
 
-        // 4. Bottom-Right: Ammo Row (`[Clip | Reserve] [24x24 Caliber]` or `[Count] [24x24 Grenade/C4]`)
+        // 4. Bottom-Right (`right: 0`): Ammo Row (`[3-digit Clip | Reserve] [24x24 Caliber]` or `[Count] [24x24 Grenade/C4]`)
         commands
             .spawn((
                 HudAmmoRoot,
                 Node {
                     position_type: PositionType::Absolute,
                     bottom: Val::Px(12.0),
-                    right: Val::Px(32.0),
+                    right: Val::Px(0.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
-                    column_gap: Val::Px(3.0),
+                    column_gap: Val::Px(2.0),
                     ..default()
                 },
                 GlobalZIndex(25),
             ))
             .with_children(|parent| {
-                parent.spawn((
-                    HudClipDigit(0),
-                    ImageNode::new(atlas.digits[3].clone()).with_color(CS_HUD_AMBER),
-                    Node {
-                        width: Val::Px(20.0),
-                        height: Val::Px(25.0),
-                        ..default()
-                    },
-                ));
-                parent.spawn((
-                    HudClipDigit(1),
-                    ImageNode::new(atlas.digits[0].clone()).with_color(CS_HUD_AMBER),
-                    Node {
-                        width: Val::Px(20.0),
-                        height: Val::Px(25.0),
-                        ..default()
-                    },
-                ));
+                for i in 0..3 {
+                    let d = if i == 1 { 3 } else { 0 };
+                    parent.spawn((
+                        HudClipDigit(i),
+                        MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                            atlas.digits[d].clone(),
+                            CS_HUD_AMBER,
+                        ))),
+                        Node {
+                            width: Val::Px(20.0),
+                            height: Val::Px(25.0),
+                            ..default()
+                        },
+                        if i == 0 {
+                            Visibility::Hidden
+                        } else {
+                            Visibility::Inherited
+                        },
+                    ));
+                }
                 parent.spawn((
                     HudAmmoDivider,
-                    ImageNode::new(atlas.divider.clone()).with_color(CS_HUD_AMBER),
+                    MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                        atlas.divider.clone(),
+                        CS_HUD_AMBER,
+                    ))),
                     Node {
                         width: Val::Px(2.0),
                         height: Val::Px(25.0),
@@ -1081,7 +1370,10 @@ fn setup_cs_hud(
                 ));
                 parent.spawn((
                     HudReserveDigit(0),
-                    ImageNode::new(atlas.digits[0].clone()).with_color(CS_HUD_AMBER),
+                    MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                        atlas.digits[0].clone(),
+                        CS_HUD_AMBER,
+                    ))),
                     Visibility::Hidden,
                     Node {
                         width: Val::Px(20.0),
@@ -1091,7 +1383,10 @@ fn setup_cs_hud(
                 ));
                 parent.spawn((
                     HudReserveDigit(1),
-                    ImageNode::new(atlas.digits[9].clone()).with_color(CS_HUD_AMBER),
+                    MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                        atlas.digits[9].clone(),
+                        CS_HUD_AMBER,
+                    ))),
                     Node {
                         width: Val::Px(20.0),
                         height: Val::Px(25.0),
@@ -1100,7 +1395,10 @@ fn setup_cs_hud(
                 ));
                 parent.spawn((
                     HudReserveDigit(2),
-                    ImageNode::new(atlas.digits[0].clone()).with_color(CS_HUD_AMBER),
+                    MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                        atlas.digits[0].clone(),
+                        CS_HUD_AMBER,
+                    ))),
                     Node {
                         width: Val::Px(20.0),
                         height: Val::Px(25.0),
@@ -1114,24 +1412,32 @@ fn setup_cs_hud(
                     .unwrap_or_else(|| atlas.cross.clone());
                 parent.spawn((
                     HudAmmoCaliberIcon,
-                    ImageNode::new(default_cal).with_color(CS_HUD_AMBER),
+                    MaterialNode(
+                        additive_mats.add(HudAdditiveMaterial::new(default_cal, CS_HUD_AMBER)),
+                    ),
                     Node {
                         width: Val::Px(24.0),
                         height: Val::Px(24.0),
-                        margin: UiRect::left(Val::Px(6.0)),
+                        margin: UiRect {
+                            left: Val::Px(4.0),
+                            bottom: Val::Px(3.0),
+                            ..default()
+                        },
                         ..default()
                     },
                 ));
             });
 
-        // 5. Top-Right: Flashlight Indicator (fixed 48x32 box so beam never shifts casing)
+        // 5. Top-Right: Flashlight Indicator (`right: 0`, fixed 48x32 box so beam never shifts casing)
+        let flash_off_col = Color::srgba(1.0, 160.0 / 255.0, 0.0, 100.0 / 255.0);
+        let flash_on_col = Color::srgba(1.0, 160.0 / 255.0, 0.0, 225.0 / 255.0);
         commands
             .spawn((
                 HudFlashlightRoot,
                 Node {
                     position_type: PositionType::Absolute,
                     top: Val::Px(16.0),
-                    right: Val::Px(12.0),
+                    right: Val::Px(0.0),
                     width: Val::Px(48.0),
                     height: Val::Px(32.0),
                     ..default()
@@ -1151,12 +1457,10 @@ fn setup_cs_hud(
                     .with_children(|casing_box| {
                         casing_box.spawn((
                             HudFlashlightCasing,
-                            ImageNode::new(atlas.flash_empty.clone()).with_color(Color::srgba(
-                                1.0,
-                                160.0 / 255.0,
-                                0.0,
-                                0.20,
-                            )),
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.flash_empty.clone(),
+                                flash_off_col,
+                            ))),
                             Node {
                                 position_type: PositionType::Absolute,
                                 left: Val::Px(0.0),
@@ -1168,12 +1472,10 @@ fn setup_cs_hud(
                         ));
                         casing_box.spawn((
                             HudFlashlightFull,
-                            ImageNode::new(atlas.flash_full.clone()).with_color(Color::srgba(
-                                1.0,
-                                160.0 / 255.0,
-                                0.0,
-                                0.32,
-                            )),
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.flash_full.clone(),
+                                flash_off_col,
+                            ))),
                             Node {
                                 position_type: PositionType::Absolute,
                                 left: Val::Px(0.0),
@@ -1187,12 +1489,10 @@ fn setup_cs_hud(
                 // CS 1.6: Flashlight light beam cone anchored strictly to right of casing (`x + 32px`)
                 parent.spawn((
                     HudFlashlightBeam,
-                    ImageNode::new(atlas.flash_beam.clone()).with_color(Color::srgba(
-                        1.0,
-                        160.0 / 255.0,
-                        0.0,
-                        0.88,
-                    )),
+                    MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                        atlas.flash_beam.clone(),
+                        flash_on_col,
+                    ))),
                     Node {
                         position_type: PositionType::Absolute,
                         left: Val::Px(32.0),
@@ -1206,14 +1506,14 @@ fn setup_cs_hud(
                 ));
             });
 
-        // 6. Bottom-Right: Money Counter ($ + digits) + ± Delta Row cleanly spaced above ammo display
+        // 6. Bottom-Right (`right: 8px`): Money Counter ($ + digits) + ± Delta Row
         commands
             .spawn((
                 HudMoneyRoot,
                 Node {
                     position_type: PositionType::Absolute,
                     bottom: Val::Px(50.0),
-                    right: Val::Px(32.0),
+                    right: Val::Px(8.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     ..default()
@@ -1223,7 +1523,10 @@ fn setup_cs_hud(
             .with_children(|parent| {
                 parent.spawn((
                     HudMoneyDollar,
-                    ImageNode::new(atlas.dollar.clone()).with_color(CS_HUD_AMBER),
+                    MaterialNode(
+                        additive_mats
+                            .add(HudAdditiveMaterial::new(atlas.dollar.clone(), CS_HUD_AMBER)),
+                    ),
                     Node {
                         width: Val::Px(18.0),
                         height: Val::Px(25.0),
@@ -1234,7 +1537,10 @@ fn setup_cs_hud(
                 for i in 0..5 {
                     parent.spawn((
                         HudMoneyDigit(i),
-                        ImageNode::new(atlas.digits[0].clone()).with_color(CS_HUD_AMBER),
+                        MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                            atlas.digits[0].clone(),
+                            CS_HUD_AMBER,
+                        ))),
                         Node {
                             width: Val::Px(20.0),
                             height: Val::Px(25.0),
@@ -1250,7 +1556,7 @@ fn setup_cs_hud(
                 Node {
                     position_type: PositionType::Absolute,
                     bottom: Val::Px(88.0),
-                    right: Val::Px(32.0),
+                    right: Val::Px(8.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     ..default()
@@ -1261,7 +1567,10 @@ fn setup_cs_hud(
             .with_children(|parent| {
                 parent.spawn((
                     HudMoneyDeltaSign,
-                    ImageNode::new(atlas.minus.clone()).with_color(CS_HUD_RED),
+                    MaterialNode(
+                        additive_mats
+                            .add(HudAdditiveMaterial::new(atlas.minus.clone(), CS_HUD_RED)),
+                    ),
                     Node {
                         width: Val::Px(13.0),
                         height: Val::Px(23.0),
@@ -1272,7 +1581,10 @@ fn setup_cs_hud(
                 for i in 0..5 {
                     parent.spawn((
                         HudMoneyDeltaDigit(i),
-                        ImageNode::new(atlas.digits[0].clone()).with_color(CS_HUD_RED),
+                        MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                            atlas.digits[0].clone(),
+                            CS_HUD_RED,
+                        ))),
                         Node {
                             width: Val::Px(20.0),
                             height: Val::Px(25.0),
@@ -1306,7 +1618,9 @@ fn setup_cs_hud(
                 ] {
                     stack.spawn((
                         HudStatusIcon(kind),
-                        ImageNode::new(handle).with_color(CS_HUD_C4_GREEN),
+                        MaterialNode(
+                            additive_mats.add(HudAdditiveMaterial::new(handle, CS_HUD_C4_GREEN)),
+                        ),
                         Node {
                             width: Val::Px(32.0),
                             height: Val::Px(32.0),
@@ -1318,7 +1632,7 @@ fn setup_cs_hud(
                 }
             });
 
-        // 7b. Fullscreen `CHudSniperScope` Overlay (circular cutout + `sniper_scope.spr` + black side bars)
+        // 7b. Fullscreen `CHudSniperScope` Overlay (53.33vh `sniper_scope.spr` + 1px black crosshairs)
         commands
             .spawn((
                 HudSniperScopeRoot,
@@ -1328,26 +1642,41 @@ fn setup_cs_hud(
                     top: Val::Px(0.0),
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Stretch,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
                     ..default()
                 },
                 GlobalZIndex(2),
                 Visibility::Hidden,
             ))
             .with_children(|scope| {
+                // Fullscreen 1px black crosshair lines across entire aperture
                 scope.spawn((
                     BackgroundColor(Color::BLACK),
                     Node {
-                        flex_grow: 1.0,
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Percent(50.0),
+                        width: Val::Percent(100.0),
+                        height: Val::Px(1.0),
+                        ..default()
+                    },
+                ));
+                scope.spawn((
+                    BackgroundColor(Color::BLACK),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(50.0),
+                        top: Val::Px(0.0),
+                        width: Val::Px(1.0),
                         height: Val::Percent(100.0),
                         ..default()
                     },
                 ));
                 scope
                     .spawn(Node {
-                        width: Val::Vh(100.0),
-                        height: Val::Vh(100.0),
+                        width: Val::Vh(53.3333),
+                        height: Val::Vh(53.3333),
                         position_type: PositionType::Relative,
                         ..default()
                     })
@@ -1377,14 +1706,6 @@ fn setup_cs_hud(
                             ));
                         }
                     });
-                scope.spawn((
-                    BackgroundColor(Color::BLACK),
-                    Node {
-                        flex_grow: 1.0,
-                        height: Val::Percent(100.0),
-                        ..default()
-                    },
-                ));
             });
 
         // 8. Top-Left next to Radar (`left = 154, top = 10`): Classic CS 1.6 `DrawWList` Selection Menu
@@ -1397,7 +1718,7 @@ fn setup_cs_hud(
                     top: Val::Px(10.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::FlexStart,
-                    column_gap: Val::Px(4.0),
+                    column_gap: Val::Px(5.0),
                     ..default()
                 },
                 GlobalZIndex(25),
@@ -1417,14 +1738,16 @@ fn setup_cs_hud(
                     menu.spawn(Node {
                         flex_direction: FlexDirection::Column,
                         align_items: AlignItems::FlexStart,
-                        row_gap: Val::Px(2.0),
+                        row_gap: Val::Px(5.0),
                         ..default()
                     })
                     .with_children(|col| {
                         col.spawn((
                             HudWeaponBucketIcon(slot_idx),
-                            ImageNode::new(atlas.buckets[(slot_idx - 1) as usize].clone())
-                                .with_color(CS_HUD_AMBER),
+                            MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
+                                atlas.buckets[(slot_idx - 1) as usize].clone(),
+                                CS_HUD_AMBER,
+                            ))),
                             Node {
                                 width: Val::Px(20.0),
                                 height: Val::Px(20.0),
@@ -1436,7 +1759,7 @@ fn setup_cs_hud(
                             HudSlotInactiveContainer(slot_idx),
                             Node {
                                 flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(4.0),
+                                row_gap: Val::Px(5.0),
                                 ..default()
                             },
                         ))
@@ -1444,7 +1767,7 @@ fn setup_cs_hud(
                             for row in 0..MAX_CARDS_PER_COL {
                                 inactive_col.spawn((
                                     HudSlotInactiveBox(slot_idx, row),
-                                    BackgroundColor(Color::srgba(1.0, 0.65, 0.0, 0.20)),
+                                    BackgroundColor(Color::srgba(1.0, 160.0 / 255.0, 0.0, 0.20)),
                                     Node {
                                         width: Val::Px(20.0),
                                         height: Val::Px(20.0),
@@ -1458,7 +1781,7 @@ fn setup_cs_hud(
                             HudSlotActiveContainer(slot_idx),
                             Node {
                                 flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(2.0),
+                                row_gap: Val::Px(5.0),
                                 display: Display::None,
                                 ..default()
                             },
@@ -1468,7 +1791,6 @@ fn setup_cs_hud(
                                 active_col
                                     .spawn((
                                         HudSlotCard(slot_idx, row),
-                                        BackgroundColor(Color::srgba(0.85, 0.55, 0.0, 0.28)),
                                         Node {
                                             width: Val::Px(170.0),
                                             height: Val::Px(45.0),
@@ -1479,8 +1801,12 @@ fn setup_cs_hud(
                                     .with_children(|card| {
                                         card.spawn((
                                             HudSlotCardSprite(slot_idx, row),
-                                            ImageNode::new(fallback_card.clone())
-                                                .with_color(CS_HUD_AMBER),
+                                            MaterialNode(additive_mats.add(
+                                                HudAdditiveMaterial::new(
+                                                    fallback_card.clone(),
+                                                    CS_HUD_AMBER,
+                                                ),
+                                            )),
                                             Node {
                                                 position_type: PositionType::Absolute,
                                                 left: Val::Px(0.0),
@@ -1492,8 +1818,12 @@ fn setup_cs_hud(
                                         ));
                                         card.spawn((
                                             HudSlotCardSelection(slot_idx, row),
-                                            ImageNode::new(sel_img.clone())
-                                                .with_color(Color::srgba(1.0, 0.78, 0.1, 0.95)),
+                                            MaterialNode(additive_mats.add(
+                                                HudAdditiveMaterial::new(
+                                                    sel_img.clone(),
+                                                    Color::srgba(1.0, 0.78, 0.1, 0.95),
+                                                ),
+                                            )),
                                             Node {
                                                 position_type: PositionType::Absolute,
                                                 left: Val::Px(0.0),
@@ -1506,11 +1836,16 @@ fn setup_cs_hud(
                                         ));
                                         card.spawn((
                                             HudSlotCardAmmoTrack(slot_idx, row),
-                                            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+                                            BackgroundColor(Color::srgba(
+                                                1.0,
+                                                160.0 / 255.0,
+                                                0.0,
+                                                0.50,
+                                            )),
                                             Node {
                                                 position_type: PositionType::Absolute,
-                                                left: Val::Px(4.0),
-                                                top: Val::Px(4.0),
+                                                left: Val::Px(10.0),
+                                                top: Val::Px(0.0),
                                                 width: Val::Px(20.0),
                                                 height: Val::Px(4.0),
                                                 ..default()
@@ -1539,7 +1874,7 @@ fn setup_cs_hud(
             });
     }
 
-    // 9. Centered `BarTime` Progress Bar (C4 arm/defuse indicator at 2/3 height, `#FF8C00` 1px frame + 2px inset)
+    // 9. Centered `BarTime` Progress Bar (C4 arm/defuse indicator at 2/3 height, `#FF8C00` 1px frame + 1px inset)
     commands
         .spawn((
             HudBarTimeRoot,
@@ -1551,18 +1886,19 @@ fn setup_cs_hud(
                 align_items: AlignItems::Center,
                 ..default()
             },
+            GlobalZIndex(30),
             Visibility::Hidden,
         ))
         .with_children(|wrapper| {
             wrapper
                 .spawn((
-                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 153.0 / 255.0)),
                     BorderColor(CS_HUD_BARTIME_ORANGE),
                     Node {
                         width: Val::Percent(50.0),
-                        height: Val::Px(12.0),
+                        height: Val::Px(10.0),
                         border: UiRect::all(Val::Px(1.0)),
-                        padding: UiRect::all(Val::Px(2.0)),
+                        padding: UiRect::all(Val::Px(1.0)),
                         ..default()
                     },
                 ))
@@ -1579,7 +1915,7 @@ fn setup_cs_hud(
                 });
         });
 
-    // 10. Centered transient `HUD_PRINTCENTER` native message (top 33%, GoldSrc orange `con_color` + black outline, `EngineFont`)
+    // 10. Centered transient `HUD_PRINTCENTER` native message (top 33%, GoldSrc orange `con_color` + 1px dropshadow, crisp `EngineFont`)
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -1590,48 +1926,40 @@ fn setup_cs_hud(
             ..default()
         })
         .with_children(|wrapper| {
-            // Crisp 1.5px black outline + dropshadow layers under the main orange glyph pass
-            for (dx, dy) in [
-                (-1.5f32, 0.0f32),
-                (1.5, 0.0),
-                (0.0, -1.5),
-                (0.0, 1.5),
-                (1.5, 1.5),
-            ] {
-                wrapper
-                    .spawn(Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(dx),
-                        top: Val::Px(dy),
-                        width: Val::Percent(100.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    })
-                    .with_children(|layer| {
-                        layer.spawn((
-                            HudCenterMessageOutline,
-                            Text::new(""),
-                            TextFont {
-                                font: engine_font.clone(),
-                                font_size: 14.0,
-                                ..default()
-                            },
-                            TextLayout::new_with_justify(JustifyText::Center),
-                            TextColor(Color::BLACK),
-                            ZIndex(-1),
-                            Visibility::Hidden,
-                        ));
-                    });
-            }
+            // Single 1px (+1, +1) black dropshadow matching `TrackerScheme.res` `"dropshadow" "1"`
+            wrapper
+                .spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(1.0),
+                    top: Val::Px(1.0),
+                    width: Val::Percent(100.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|layer| {
+                    layer.spawn((
+                        HudCenterMessageOutline,
+                        Text::new(""),
+                        TextFont {
+                            font: engine_font.clone(),
+                            font_size: 11.5,
+                            font_smoothing: bevy::text::FontSmoothing::None,
+                        },
+                        TextLayout::new_with_justify(JustifyText::Center),
+                        TextColor(Color::BLACK),
+                        ZIndex(-1),
+                        Visibility::Hidden,
+                    ));
+                });
 
             wrapper.spawn((
                 HudCenterMessage,
                 Text::new(""),
                 TextFont {
-                    font: engine_font,
-                    font_size: 14.0,
-                    ..default()
+                    font: engine_font.clone(),
+                    font_size: 11.5,
+                    font_smoothing: bevy::text::FontSmoothing::None,
                 },
                 TextLayout::new_with_justify(JustifyText::Center),
                 TextColor(Color::srgb(1.0, 0.706, 0.118)),
@@ -1656,13 +1984,13 @@ fn setup_cs_hud(
         Visibility::Hidden,
     ));
 
-    // 12. Pickup history stack (CHudHistoryResource parity: right edge well above $ MONEY and ± DELTA)
+    // 12. Pickup history stack (`CHudHistoryResource` parity: right: 8px, native sprite card sizing)
     commands
         .spawn((
             HudPickupHistoryRoot,
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(24.0),
+                right: Val::Px(8.0),
                 bottom: Val::Px(135.0),
                 flex_direction: FlexDirection::ColumnReverse,
                 align_items: AlignItems::FlexEnd,
@@ -1675,15 +2003,102 @@ fn setup_cs_hud(
             for slot_idx in 0..4 {
                 history_col.spawn((
                     HudPickupSlot(slot_idx),
-                    ImageNode::default(),
+                    MaterialNode(
+                        additive_mats
+                            .add(HudAdditiveMaterial::new(Handle::default(), CS_HUD_AMBER)),
+                    ),
                     Node {
-                        width: Val::Auto,
+                        width: Val::Px(24.0),
                         height: Val::Px(24.0),
                         ..default()
                     },
                     Visibility::Hidden,
                 ));
             }
+        });
+
+    // 13. Fullscreen Nightvision (`KeyN`) green overlay
+    commands.spawn((
+        HudNvgOverlay,
+        BackgroundColor(Color::srgba(
+            50.0 / 255.0,
+            225.0 / 255.0,
+            50.0 / 255.0,
+            0.28,
+        )),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            top: Val::Px(0.0),
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        GlobalZIndex(1),
+        Visibility::Hidden,
+    ));
+
+    // 14. Top-Right `CHudDeathNotice` Killfeed (left of flashlight)
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(16.0),
+                right: Val::Px(64.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FlexEnd,
+                row_gap: Val::Px(2.0),
+                ..default()
+            },
+            GlobalZIndex(26),
+        ))
+        .with_children(|col| {
+            for idx in 0..4 {
+                col.spawn((
+                    HudDeathNoticeRow(idx),
+                    Text::new(""),
+                    TextFont {
+                        font: engine_font.clone(),
+                        font_size: 11.5,
+                        font_smoothing: bevy::text::FontSmoothing::None,
+                    },
+                    TextColor(CS_HUD_AMBER),
+                    Visibility::Hidden,
+                ));
+            }
+        });
+
+    // 15. Centered `Tab` Scoreboard VGUI2 Panel
+    commands
+        .spawn((
+            HudScoreboardRoot,
+            BackgroundColor(Color::srgba(0.07, 0.08, 0.09, 0.86)),
+            BorderColor(Color::srgba(0.45, 0.45, 0.45, 0.80)),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(25.0),
+                top: Val::Percent(20.0),
+                width: Val::Percent(50.0),
+                padding: UiRect::all(Val::Px(14.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                ..default()
+            },
+            GlobalZIndex(80),
+            Visibility::Hidden,
+        ))
+        .with_children(|sb| {
+            sb.spawn((
+                HudScoreboardBody,
+                Text::new(""),
+                TextFont {
+                    font: engine_font,
+                    font_size: 11.5,
+                    font_smoothing: bevy::text::FontSmoothing::None,
+                },
+                TextColor(Color::srgba(1.0, 0.72, 0.18, 0.96)),
+            ));
         });
 
     // 6. Dynamic Crosshair Root & 4 Lines
@@ -1713,7 +2128,7 @@ fn setup_cs_hud(
         })
         .id();
 
-    let green = Color::srgb(0.0, 1.0, 0.0);
+    let green = Color::srgba(50.0 / 255.0, 250.0 / 255.0, 50.0 / 255.0, 200.0 / 255.0);
     let half_thick = Val::Px(-CROSSHAIR_LINE_THICK * 0.5);
 
     // Top
@@ -1786,68 +2201,156 @@ fn setup_cs_hud(
     commands.entity(crosshair_root).add_child(center_box);
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_hud_health_armor_system(
     atlas_opt: Option<Res<HudAtlas>>,
+    mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     player_query: Query<&PlayerController>,
-    mut hp_cross_query: Query<
-        &mut ImageNode,
+    hp_cross_query: Query<
+        &MaterialNode<HudAdditiveMaterial>,
         (
             With<HudHealthCrossIcon>,
             Without<HudHealthDigit>,
             Without<HudArmorDigit>,
+            Without<HudArmorSuitEmpty>,
+            Without<HudArmorSuitFull>,
         ),
     >,
     mut hp_digits: Query<
-        (&HudHealthDigit, &mut ImageNode, &mut Visibility),
-        Without<HudArmorDigit>,
+        (
+            &HudHealthDigit,
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Visibility,
+        ),
+        (
+            Without<HudArmorDigit>,
+            Without<HudArmorSuitEmpty>,
+            Without<HudArmorSuitFull>,
+        ),
+    >,
+    armor_empty_q: Query<
+        &MaterialNode<HudAdditiveMaterial>,
+        (
+            With<HudArmorSuitEmpty>,
+            Without<HudHealthCrossIcon>,
+            Without<HudHealthDigit>,
+            Without<HudArmorDigit>,
+            Without<HudArmorSuitFull>,
+        ),
+    >,
+    mut armor_full_q: Query<
+        (
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Node,
+            &mut Visibility,
+        ),
+        (
+            With<HudArmorSuitFull>,
+            Without<HudHealthCrossIcon>,
+            Without<HudHealthDigit>,
+            Without<HudArmorDigit>,
+            Without<HudArmorSuitEmpty>,
+        ),
     >,
     mut armor_digits: Query<
-        (&HudArmorDigit, &mut ImageNode, &mut Visibility),
-        Without<HudHealthDigit>,
+        (
+            &HudArmorDigit,
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Visibility,
+        ),
+        (
+            Without<HudHealthDigit>,
+            Without<HudArmorSuitEmpty>,
+            Without<HudArmorSuitFull>,
+        ),
     >,
 ) {
-    let Some(atlas) = atlas_opt else {
+    let (Some(atlas), Some(mats)) = (atlas_opt, additive_mats_opt.as_deref_mut()) else {
         return;
     };
-    if let Ok(player) = player_query.get_single() {
-        let hp = (player.health.round() as usize).min(999);
-        let hp_color = if player.health <= 25.0 {
-            CS_HUD_RED
-        } else {
-            CS_HUD_AMBER
-        };
-        for mut img in &mut hp_cross_query {
-            img.color = hp_color;
-        }
-        for (digit, mut img, mut vis) in &mut hp_digits {
-            let (d, show) = digit_at_and_visible(hp, digit.0, 3, true);
-            img.image = atlas.digits[d].clone();
-            img.color = hp_color;
-            *vis = if show {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
-        }
+    let Ok(player) = player_query.get_single() else {
+        return;
+    };
 
-        let armor = (player.armor.round() as usize).min(999);
-        for (digit, mut img, mut vis) in &mut armor_digits {
-            let (d, show) = digit_at_and_visible(armor, digit.0, 3, true);
-            img.image = atlas.digits[d].clone();
-            *vis = if show {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
+    let hp = (player.health.round() as usize).min(999);
+    let hp_color = if player.health <= 25.0 {
+        CS_HUD_RED
+    } else {
+        CS_HUD_AMBER
+    };
+    for mat_node in &hp_cross_query {
+        set_additive_mat(mats, &mat_node.0, None, Some(hp_color), None);
+    }
+    for (digit, mat_node, mut vis) in &mut hp_digits {
+        let (d, show) = digit_at_and_visible(hp, digit.0, 3, true);
+        set_additive_mat(
+            mats,
+            &mat_node.0,
+            Some(&atlas.digits[d]),
+            Some(hp_color),
+            None,
+        );
+        *vis = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+
+    let armor = (player.armor.round() as usize).min(999);
+    let empty_tex = if player.has_helmet {
+        &atlas.suithelmet_empty
+    } else {
+        &atlas.suit_empty
+    };
+    let full_tex = if player.has_helmet {
+        &atlas.suithelmet_full
+    } else {
+        &atlas.suit_full
+    };
+    for mat_node in &armor_empty_q {
+        set_additive_mat(mats, &mat_node.0, Some(empty_tex), Some(CS_HUD_AMBER), None);
+    }
+    let filled_px = ((24.0 * (armor.min(100) as f32)) / 100.0).round();
+    let crop_top = (24.0 - filled_px).clamp(0.0, 24.0);
+    for (mat_node, mut node, mut vis) in &mut armor_full_q {
+        if filled_px > 0.0 {
+            node.height = Val::Px(filled_px);
+            set_additive_mat(
+                mats,
+                &mat_node.0,
+                Some(full_tex),
+                Some(CS_HUD_AMBER),
+                Some(Vec4::new(0.0, crop_top / 24.0, 1.0, 1.0)),
+            );
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
         }
+    }
+    for (digit, mat_node, mut vis) in &mut armor_digits {
+        let (d, show) = digit_at_and_visible(armor, digit.0, 3, true);
+        set_additive_mat(
+            mats,
+            &mat_node.0,
+            Some(&atlas.digits[d]),
+            Some(CS_HUD_AMBER),
+            None,
+        );
+        *vis = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     }
 }
 
 #[allow(clippy::type_complexity)]
 fn update_hud_flashlight_system(
     fl_query: Query<&crate::player::PlayerFlashlight>,
-    mut casing_query: Query<
-        &mut ImageNode,
+    mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
+    casing_query: Query<
+        &MaterialNode<HudAdditiveMaterial>,
         (
             With<HudFlashlightCasing>,
             Without<HudFlashlightFull>,
@@ -1855,7 +2358,11 @@ fn update_hud_flashlight_system(
         ),
     >,
     mut full_query: Query<
-        (&mut ImageNode, &mut Node, &mut Visibility),
+        (
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Node,
+            &mut Visibility,
+        ),
         (
             With<HudFlashlightFull>,
             Without<HudFlashlightCasing>,
@@ -1863,7 +2370,11 @@ fn update_hud_flashlight_system(
         ),
     >,
     mut beam_query: Query<
-        (&mut ImageNode, &mut Node, &mut Visibility),
+        (
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Node,
+            &mut Visibility,
+        ),
         (
             With<HudFlashlightBeam>,
             Without<HudFlashlightFull>,
@@ -1871,7 +2382,7 @@ fn update_hud_flashlight_system(
         ),
     >,
 ) {
-    let Ok(fl) = fl_query.get_single() else {
+    let (Ok(fl), Some(mats)) = (fl_query.get_single(), additive_mats_opt.as_deref_mut()) else {
         return;
     };
 
@@ -1883,30 +2394,50 @@ fn update_hud_flashlight_system(
         (1.0, 160.0 / 255.0, 0.0)
     };
     let bar_color = Color::srgb(r, g, b);
+    let alpha = if fl.is_on {
+        225.0 / 255.0
+    } else {
+        100.0 / 255.0
+    };
 
-    for (mut img, mut ui_node, mut vis) in &mut beam_query {
+    for (mat_node, mut ui_node, mut vis) in &mut beam_query {
         if fl.is_on {
             *vis = Visibility::Inherited;
             ui_node.display = Display::Flex;
-            img.color = bar_color.with_alpha(225.0 / 255.0);
+            set_additive_mat(
+                mats,
+                &mat_node.0,
+                None,
+                Some(bar_color.with_alpha(alpha)),
+                None,
+            );
         } else {
             *vis = Visibility::Hidden;
             ui_node.display = Display::None;
         }
     }
 
-    let casing_alpha = if fl.is_on { 0.45 } else { 0.20 };
-    for mut node in &mut casing_query {
-        node.color = bar_color.with_alpha(casing_alpha);
+    for mat_node in &casing_query {
+        set_additive_mat(
+            mats,
+            &mat_node.0,
+            None,
+            Some(bar_color.with_alpha(alpha)),
+            None,
+        );
     }
 
-    let fill_alpha = if fl.is_on { 0.85 } else { 0.30 };
     let offset = (32.0 * (1.0 - bat)).round();
-    for (mut img, mut ui_node, mut vis) in &mut full_query {
+    for (mat_node, mut ui_node, mut vis) in &mut full_query {
         if offset < 32.0 {
             *vis = Visibility::Inherited;
-            img.color = bar_color.with_alpha(fill_alpha);
-            img.rect = Some(Rect::new(offset, 0.0, 32.0, 32.0));
+            set_additive_mat(
+                mats,
+                &mat_node.0,
+                None,
+                Some(bar_color.with_alpha(alpha)),
+                Some(Vec4::new(offset / 32.0, 0.0, 1.0, 1.0)),
+            );
             ui_node.left = Val::Px(offset);
             ui_node.width = Val::Px((32.0 - offset).max(0.0));
         } else {
@@ -1919,13 +2450,25 @@ fn update_hud_flashlight_system(
 fn update_hud_timer_system(
     time: Res<Time>,
     atlas_opt: Option<Res<HudAtlas>>,
+    mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     rules_state: Res<text_channels::CsGameRulesState>,
     planted_c4: Query<&PlantedC4>,
-    mut stopwatch_q: Query<&mut ImageNode, (With<HudTimerStopwatch>, Without<HudTimerDigit>)>,
+    stopwatch_q: Query<
+        &MaterialNode<HudAdditiveMaterial>,
+        (With<HudTimerStopwatch>, Without<HudTimerDigit>),
+    >,
     mut colon_q: Query<&mut BackgroundColor, With<HudTimerColonDot>>,
-    mut digits_q: Query<(&HudTimerDigit, &mut ImageNode), Without<HudTimerStopwatch>>,
+    mut digits_q: Query<
+        (
+            &HudTimerDigit,
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Visibility,
+            &mut Node,
+        ),
+        Without<HudTimerStopwatch>,
+    >,
 ) {
-    let Some(atlas) = atlas_opt else {
+    let (Some(atlas), Some(mats)) = (atlas_opt, additive_mats_opt.as_deref_mut()) else {
         return;
     };
 
@@ -1940,52 +2483,86 @@ fn update_hud_timer_system(
         rules_state.rules.round_timer.max(0.0)
     };
     let is_c4_planted = !is_round_end && c4_opt.is_some();
-    let color = if is_c4_planted && secs <= 15.0 {
-        if ((time.elapsed_secs() * 4.0) as u32).is_multiple_of(2) {
+    let color = if is_c4_planted && secs <= 20.0 {
+        let blink_period = (secs / 40.0 + 0.1).max(0.05);
+        if ((time.elapsed_secs() / blink_period) as u32).is_multiple_of(2) {
             CS_HUD_RED
         } else {
-            Color::srgba(0.65, 0.14, 0.08, 0.48)
+            CS_HUD_AMBER
         }
     } else {
         CS_HUD_AMBER
     };
 
     let total = secs.ceil() as usize;
-    let mins = (total / 60).min(9);
+    let mins = (total / 60).min(99);
+    let m_tens = mins / 10;
+    let m_units = mins % 10;
     let rem_s = total % 60;
     let s_tens = rem_s / 10;
     let s_units = rem_s % 10;
 
-    for mut sw in &mut stopwatch_q {
-        sw.color = color;
+    for mat_node in &stopwatch_q {
+        set_additive_mat(mats, &mat_node.0, None, Some(color), None);
     }
     for mut dot in &mut colon_q {
         dot.0 = color;
     }
-    for (digit, mut img) in &mut digits_q {
-        let d = match digit.0 {
-            0 => mins,
-            1 => s_tens,
-            _ => s_units,
+    for (digit, mat_node, mut vis, mut node) in &mut digits_q {
+        let (d, show) = match digit.0 {
+            0 => (m_tens, m_tens > 0),
+            1 => (m_units, true),
+            2 => (s_tens, true),
+            _ => (s_units, true),
         };
-        img.image = atlas.digits[d].clone();
-        img.color = color;
+        if digit.0 == 0 {
+            node.display = if show { Display::Flex } else { Display::None };
+        }
+        *vis = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        set_additive_mat(mats, &mat_node.0, Some(&atlas.digits[d]), Some(color), None);
+    }
+}
+
+#[inline]
+fn weapon_has_ammo(item: &crate::combat::weapon::WeaponSlotData) -> bool {
+    let Some(id) = item.id else {
+        return false;
+    };
+    if id == WeaponId::Knife || id == WeaponId::C4 {
+        return true;
+    }
+    let def = get_weapon_def(id);
+    if def.uses_clip {
+        item.clip.max(0) + item.reserve.max(0) > 0
+    } else {
+        item.reserve.max(item.clip).max(0) > 0
     }
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_lines)]
 fn update_hud_weapon_menu_system(
     atlas_opt: Option<Res<HudAtlas>>,
+    mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     pending_opt: Option<Res<PendingWeaponSelection>>,
     inv_query: Query<&PlayerWeaponInventory>,
     mut root_query: Query<&mut Visibility, With<HudWeaponMenuRoot>>,
-    mut icon_query: Query<(&HudWeaponBucketIcon, &mut ImageNode), Without<HudSlotCardSprite>>,
+    icon_query: Query<
+        (&HudWeaponBucketIcon, &MaterialNode<HudAdditiveMaterial>),
+        Without<HudSlotCardSprite>,
+    >,
     mut slot_nodes: ParamSet<(
         Query<(&HudSlotInactiveContainer, &mut Node)>,
         Query<(&HudSlotActiveContainer, &mut Node)>,
-        Query<(&HudSlotInactiveBox, &mut Node)>,
+        Query<(&HudSlotInactiveBox, &mut Node, &mut BackgroundColor)>,
         Query<(&HudSlotCard, &mut Node)>,
-        Query<(&HudSlotCardSprite, &mut ImageNode), Without<HudWeaponBucketIcon>>,
+        Query<
+            (&HudSlotCardSprite, &MaterialNode<HudAdditiveMaterial>),
+            Without<HudWeaponBucketIcon>,
+        >,
         Query<(&HudSlotCardSelection, &mut Visibility), Without<HudWeaponMenuRoot>>,
         Query<(&HudSlotCardAmmoTrack, &mut Visibility), Without<HudWeaponMenuRoot>>,
         Query<(&HudSlotCardAmmoFill, &mut Node, &mut BackgroundColor)>,
@@ -2005,24 +2582,29 @@ fn update_hud_weapon_menu_system(
     if !show {
         return;
     }
-    let (Some(atlas), Some(pending), Ok(inv)) = (atlas_opt, pending_opt, inv_query.get_single())
-    else {
+    let (Some(atlas), Some(mats), Some(pending), Ok(inv)) = (
+        atlas_opt,
+        additive_mats_opt.as_deref_mut(),
+        pending_opt,
+        inv_query.get_single(),
+    ) else {
         return;
     };
 
     let sel_slot = pending.slot;
     let sel_row = pending.bucket_idx;
 
-    for (bucket_icon, mut img) in &mut icon_query {
+    for (bucket_icon, mat_node) in &icon_query {
         let b_idx = (bucket_icon.0.saturating_sub(1) as usize).min(4);
         let has_any = !inv.bucket_weapons[b_idx].is_empty();
-        img.color = if sel_slot == bucket_icon.0 {
+        let color = if sel_slot == bucket_icon.0 {
             Color::srgba(1.0, 0.78, 0.0, 0.95)
         } else if has_any {
             CS_HUD_AMBER
         } else {
             Color::srgba(1.0, 0.65, 0.0, 0.25)
         };
+        set_additive_mat(mats, &mat_node.0, None, Some(color), None);
     }
 
     for (c, mut node) in &mut slot_nodes.p0() {
@@ -2039,10 +2621,17 @@ fn update_hud_weapon_menu_system(
             Display::None
         };
     }
-    for (b, mut node) in &mut slot_nodes.p2() {
+    for (b, mut node, mut bg) in &mut slot_nodes.p2() {
         let b_idx = (b.0.saturating_sub(1) as usize).min(4);
         let len = inv.bucket_weapons[b_idx].len().min(MAX_CARDS_PER_COL);
         node.display = if b.1 < len {
+            if let Some(item) = inv.bucket_weapons[b_idx].get(b.1) {
+                bg.0 = if weapon_has_ammo(item) {
+                    Color::srgba(1.0, 160.0 / 255.0, 0.0, 0.20)
+                } else {
+                    Color::srgba(1.0, 16.0 / 255.0, 16.0 / 255.0, 0.35)
+                };
+            }
             Display::Flex
         } else {
             Display::None
@@ -2058,7 +2647,7 @@ fn update_hud_weapon_menu_system(
         };
     }
 
-    for (s, mut img) in &mut slot_nodes.p4() {
+    for (s, mat_node) in &slot_nodes.p4() {
         if s.0 != sel_slot {
             continue;
         }
@@ -2068,16 +2657,20 @@ fn update_hud_weapon_menu_system(
             && let Some(card) = atlas.weapon_cards.get(&id)
         {
             let is_selected = s.1 == sel_row;
-            img.image = if is_selected {
-                card.selected.clone()
+            let has_ammo = weapon_has_ammo(item);
+            let tex = if is_selected {
+                &card.selected
             } else {
-                card.normal.clone()
+                &card.normal
             };
-            img.color = if is_selected {
+            let color = if !has_ammo {
+                CS_HUD_RED
+            } else if is_selected {
                 Color::srgba(1.0, 0.78, 0.05, 0.96)
             } else {
                 CS_HUD_AMBER
             };
+            set_additive_mat(mats, &mat_node.0, Some(tex), Some(color), None);
         }
     }
 
@@ -2144,14 +2737,20 @@ struct HudMoneyAnimState {
     fade_timer: f32,
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::type_complexity
+)]
 fn update_hud_money_system(
     time: Res<Time>,
     atlas_opt: Option<Res<HudAtlas>>,
+    mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
+    mut blink_acct: ResMut<HudBlinkAcct>,
     player_query: Query<&PlayerController>,
     mut anim_state: Local<HudMoneyAnimState>,
-    mut dollar_q: Query<
-        &mut ImageNode,
+    dollar_q: Query<
+        &MaterialNode<HudAdditiveMaterial>,
         (
             With<HudMoneyDollar>,
             Without<HudMoneyDigit>,
@@ -2160,7 +2759,11 @@ fn update_hud_money_system(
         ),
     >,
     mut money_digits: Query<
-        (&HudMoneyDigit, &mut ImageNode, &mut Visibility),
+        (
+            &HudMoneyDigit,
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Visibility,
+        ),
         (Without<HudMoneyDeltaDigit>, Without<HudMoneyDeltaRoot>),
     >,
     mut delta_root: Query<
@@ -2172,8 +2775,8 @@ fn update_hud_money_system(
             Without<HudMoneyDeltaDigit>,
         ),
     >,
-    mut delta_sign: Query<
-        (&mut ImageNode, &mut Node),
+    delta_sign: Query<
+        (&MaterialNode<HudAdditiveMaterial>, &mut Node),
         (
             With<HudMoneyDeltaSign>,
             Without<HudMoneyDigit>,
@@ -2182,7 +2785,11 @@ fn update_hud_money_system(
         ),
     >,
     mut delta_digits: Query<
-        (&HudMoneyDeltaDigit, &mut ImageNode, &mut Visibility),
+        (
+            &HudMoneyDeltaDigit,
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Visibility,
+        ),
         (
             Without<HudMoneyDigit>,
             Without<HudMoneyDeltaRoot>,
@@ -2191,7 +2798,7 @@ fn update_hud_money_system(
         ),
     >,
 ) {
-    let Some(atlas) = atlas_opt else {
+    let (Some(atlas), Some(mats)) = (atlas_opt, additive_mats_opt.as_deref_mut()) else {
         return;
     };
     let Ok(player) = player_query.get_single() else {
@@ -2217,9 +2824,12 @@ fn update_hud_money_system(
             anim_state.delta = 0;
         }
     }
+    if dt > 0.0 && blink_acct.timer > 0.0 {
+        blink_acct.timer = (blink_acct.timer - dt).max(0.0);
+    }
 
-    // CS 1.6 CHudMoney::Draw color & alpha fade over 5.0s
-    let (bal_color, delta_color_opt) = if anim_state.delta != 0 && anim_state.fade_timer > 0.0 {
+    // CS 1.6 CHudMoney::Draw color & alpha fade over 5.0s + BlinkAcct
+    let (mut bal_color, delta_color_opt) = if anim_state.delta != 0 && anim_state.fade_timer > 0.0 {
         let interp = ((5.0 - anim_state.fade_timer) / 5.0).clamp(0.0, 1.0);
         let bal_alpha = 0.90 - interp * (0.90 - 0.62);
         let delta_alpha = (1.0 - interp) * 0.90;
@@ -2239,16 +2849,24 @@ fn update_hud_money_system(
     } else {
         (CS_HUD_AMBER, None)
     };
+    if blink_acct.timer > 0.0 && ((blink_acct.timer * 10.0) as u32).is_multiple_of(2) {
+        bal_color = CS_HUD_RED;
+    }
 
-    for mut img in &mut dollar_q {
-        img.color = bal_color;
+    for mat_node in &dollar_q {
+        set_additive_mat(mats, &mat_node.0, None, Some(bal_color), None);
     }
 
     let money = clamped as usize;
-    for (digit, mut img, mut vis) in &mut money_digits {
+    for (digit, mat_node, mut vis) in &mut money_digits {
         let (d, show) = digit_at_and_visible(money, digit.0, 5, true);
-        img.image = atlas.digits[d].clone();
-        img.color = bal_color;
+        set_additive_mat(
+            mats,
+            &mat_node.0,
+            Some(&atlas.digits[d]),
+            Some(bal_color),
+            None,
+        );
         *vis = if show {
             Visibility::Inherited
         } else {
@@ -2260,23 +2878,28 @@ fn update_hud_money_system(
         for mut vis in &mut delta_root {
             *vis = Visibility::Inherited;
         }
-        for (mut sign_img, mut sign_node) in &mut delta_sign {
+        let mut delta_sign_mut = delta_sign;
+        for (mat_node, mut sign_node) in &mut delta_sign_mut {
             if is_gain {
-                sign_img.image = atlas.plus.clone();
+                set_additive_mat(mats, &mat_node.0, Some(&atlas.plus), Some(d_color), None);
                 sign_node.width = Val::Px(17.0);
                 sign_node.margin = UiRect::right(Val::Px(5.0));
             } else {
-                sign_img.image = atlas.minus.clone();
+                set_additive_mat(mats, &mat_node.0, Some(&atlas.minus), Some(d_color), None);
                 sign_node.width = Val::Px(13.0);
                 sign_node.margin = UiRect::right(Val::Px(9.0));
             }
-            sign_img.color = d_color;
         }
         let abs_delta = anim_state.delta.unsigned_abs() as usize;
-        for (digit, mut img, mut vis) in &mut delta_digits {
+        for (digit, mat_node, mut vis) in &mut delta_digits {
             let (d, show) = digit_at_and_visible(abs_delta, digit.0, 5, true);
-            img.image = atlas.digits[d].clone();
-            img.color = d_color;
+            set_additive_mat(
+                mats,
+                &mat_node.0,
+                Some(&atlas.digits[d]),
+                Some(d_color),
+                None,
+            );
             *vis = if show {
                 Visibility::Inherited
             } else {
@@ -2293,13 +2916,20 @@ fn update_hud_money_system(
 #[allow(clippy::too_many_arguments)]
 fn update_hud_scenario_system(
     time: Res<Time>,
+    mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     rules_state: Res<text_channels::CsGameRulesState>,
     player_query: Query<&PlayerController>,
     inv_query: Query<&PlayerWeaponInventory>,
     planted_c4: Query<&PlantedC4>,
-    mut status_query: Query<(&HudStatusIcon, &mut ImageNode, &mut Node, &mut Visibility)>,
+    mut status_query: Query<(
+        &HudStatusIcon,
+        &MaterialNode<HudAdditiveMaterial>,
+        &mut Node,
+        &mut Visibility,
+    )>,
 ) {
-    let Ok(player) = player_query.get_single() else {
+    let (Ok(player), Some(mats)) = (player_query.get_single(), additive_mats_opt.as_deref_mut())
+    else {
         return;
     };
     let has_c4 = inv_query
@@ -2308,7 +2938,7 @@ fn update_hud_scenario_system(
     let is_planted = !planted_c4.is_empty();
     let c4_blink = player.in_bomb_zone && ((time.elapsed_secs() * 10.0) as u32).is_multiple_of(2);
 
-    for (icon, mut img, mut node, mut vis) in &mut status_query {
+    for (icon, mat_node, mut node, mut vis) in &mut status_query {
         let (active, color) = match icon.0 {
             StatusIconKind::BuyZone => (
                 rules_state
@@ -2346,7 +2976,7 @@ fn update_hud_scenario_system(
             *vis = target_vis;
         }
         if active {
-            img.color = color;
+            set_additive_mat(mats, &mat_node.0, None, Some(color), None);
         }
     }
 }
@@ -2354,19 +2984,30 @@ fn update_hud_scenario_system(
 #[allow(clippy::type_complexity)]
 fn update_hud_ammo_system(
     atlas_opt: Option<Res<HudAtlas>>,
+    mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     weapon_query: Query<&ActiveWeaponState>,
     mut ammo_nodes: ParamSet<(
         Query<&mut Visibility, With<HudAmmoRoot>>,
-        Query<(&HudClipDigit, &mut ImageNode, &mut Visibility, &mut Node)>,
+        Query<(
+            &HudClipDigit,
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Visibility,
+            &mut Node,
+        )>,
         Query<&mut Node, With<HudAmmoDivider>>,
-        Query<(&HudReserveDigit, &mut ImageNode, &mut Visibility)>,
-        Query<(&mut ImageNode, &mut Visibility), With<HudAmmoCaliberIcon>>,
+        Query<(
+            &HudReserveDigit,
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Visibility,
+        )>,
+        Query<(&MaterialNode<HudAdditiveMaterial>, &mut Visibility), With<HudAmmoCaliberIcon>>,
     )>,
 ) {
-    let Ok(state) = weapon_query.get_single() else {
-        return;
-    };
-    let Some(atlas) = atlas_opt else {
+    let (Ok(state), Some(atlas), Some(mats)) = (
+        weapon_query.get_single(),
+        atlas_opt,
+        additive_mats_opt.as_deref_mut(),
+    ) else {
         return;
     };
 
@@ -2382,11 +3023,11 @@ fn update_hud_ammo_system(
 
     let def = get_weapon_def(state.id);
     if def.uses_clip {
-        let clip = state.clip.clamp(0, 99) as usize;
-        for (digit, mut img, mut vis, mut node) in &mut ammo_nodes.p1() {
+        let clip = state.clip.clamp(0, 999) as usize;
+        for (digit, mat_node, mut vis, mut node) in &mut ammo_nodes.p1() {
             node.display = Display::Flex;
-            let (d, show) = digit_at_and_visible(clip, digit.0, 2, true);
-            img.image = atlas.digits[d].clone();
+            let (d, show) = digit_at_and_visible(clip, digit.0, 3, true);
+            set_additive_mat(mats, &mat_node.0, Some(&atlas.digits[d]), None, None);
             *vis = if show {
                 Visibility::Inherited
             } else {
@@ -2410,9 +3051,9 @@ fn update_hud_ammo_system(
     } else {
         state.reserve.max(state.clip).clamp(0, 999) as usize
     };
-    for (digit, mut img, mut vis) in &mut ammo_nodes.p3() {
+    for (digit, mat_node, mut vis) in &mut ammo_nodes.p3() {
         let (d, show) = digit_at_and_visible(count_val, digit.0, 3, true);
-        img.image = atlas.digits[d].clone();
+        set_additive_mat(mats, &mat_node.0, Some(&atlas.digits[d]), None, None);
         *vis = if show {
             Visibility::Inherited
         } else {
@@ -2420,9 +3061,9 @@ fn update_hud_ammo_system(
         };
     }
 
-    for (mut cal_img, mut cal_vis) in &mut ammo_nodes.p4() {
+    for (mat_node, mut cal_vis) in &mut ammo_nodes.p4() {
         if let Some(icon) = atlas.ammo_icons.get(&def.caliber) {
-            cal_img.image = icon.clone();
+            set_additive_mat(mats, &mat_node.0, Some(icon), None, None);
             *cal_vis = Visibility::Inherited;
         } else {
             *cal_vis = Visibility::Hidden;
@@ -2501,7 +3142,7 @@ fn update_hud_bartime_and_flash_system(
 
     if let Ok(player) = player_query.get_single() {
         let win_h = windows.get_single().map_or(768.0, Window::height);
-        let engine_size = text_channels::HudFontResources::engine_font_size_for_height(win_h);
+        let engine_size = text_channels::HudFontResources::engine_em_size_for_height(win_h);
         let show_msg = player.center_hud_timer > 0.0 && !player.center_hud_msg.is_empty();
         let localized_msg = if show_msg {
             Some(
@@ -2559,9 +3200,15 @@ fn update_hud_bartime_and_flash_system(
 pub fn update_hud_pickup_history_system(
     time: Res<Time>,
     atlas_opt: Option<Res<HudAtlas>>,
+    mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     mut pickup_events: EventReader<ItemPickupEvent>,
     mut history: ResMut<HudHistoryResource>,
-    mut slot_query: Query<(&HudPickupSlot, &mut ImageNode, &mut Visibility)>,
+    mut slot_query: Query<(
+        &HudPickupSlot,
+        &MaterialNode<HudAdditiveMaterial>,
+        &mut Node,
+        &mut Visibility,
+    )>,
 ) {
     let dt = time.delta_secs();
     if dt > 0.0 {
@@ -2573,25 +3220,36 @@ pub fn update_hud_pickup_history_system(
 
     if let Some(ref atlas) = atlas_opt {
         for ev in pickup_events.read() {
-            let img_opt = if let Some(wid) = ev.weapon_id {
+            let entry_opt = if let Some(wid) = ev.weapon_id {
                 if wid == WeaponId::C4 {
-                    Some(atlas.c4_icon.clone())
+                    Some((atlas.c4_icon.clone(), Vec2::new(32.0, 32.0)))
                 } else {
-                    atlas.weapon_cards.get(&wid).map(|c| c.normal.clone())
+                    atlas
+                        .weapon_cards
+                        .get(&wid)
+                        .map(|c| (c.normal.clone(), Vec2::new(c.width as f32, c.height as f32)))
                 }
             } else if let Some(cal) = ev.ammo_caliber {
-                atlas.ammo_icons.get(&cal).cloned()
+                atlas.ammo_icons.get(&cal).map(|img| {
+                    let size = cal.hud7_rect().map_or(Vec2::splat(24.0), |(_, _, w, h)| {
+                        Vec2::new(w as f32, h as f32)
+                    });
+                    (img.clone(), size)
+                })
             } else if ev.is_defuser {
-                Some(atlas.defuser_icon.clone())
+                Some((atlas.defuser_icon.clone(), Vec2::new(32.0, 32.0)))
+            } else if ev.is_kevlar {
+                Some((atlas.suit_full.clone(), Vec2::new(24.0, 24.0)))
             } else {
                 None
             };
 
-            if let Some(img) = img_opt {
+            if let Some((img, size)) = entry_opt {
                 history.entries.insert(
                     0,
                     PickupHistoryEntry {
                         image: img,
+                        size,
                         lifetime: 0.0,
                     },
                 );
@@ -2602,11 +3260,21 @@ pub fn update_hud_pickup_history_system(
         }
     }
 
-    for (slot, mut img_node, mut vis) in &mut slot_query {
+    let Some(mats) = additive_mats_opt.as_deref_mut() else {
+        return;
+    };
+    for (slot, mat_node, mut node, mut vis) in &mut slot_query {
         if let Some(entry) = history.entries.get(slot.0) {
             let fade = ((5.0 - entry.lifetime) * 80.0 / 255.0).clamp(0.0, 1.0);
-            img_node.image = entry.image.clone();
-            img_node.color = CS_HUD_AMBER.with_alpha(0.85 * fade);
+            node.width = Val::Px(entry.size.x);
+            node.height = Val::Px(entry.size.y);
+            set_additive_mat(
+                mats,
+                &mat_node.0,
+                Some(&entry.image),
+                Some(CS_HUD_AMBER.with_alpha(0.85 * fade)),
+                None,
+            );
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
@@ -2614,16 +3282,23 @@ pub fn update_hud_pickup_history_system(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::type_complexity
+)]
 fn update_dynamic_crosshair_system(
+    time: Res<Time>,
     mode: Res<CameraControlMode>,
     perspective: Res<CameraPerspective>,
+    cvars: Res<CrosshairCvars>,
+    mut dyn_state: ResMut<CrosshairDynamicState>,
     player_query: Query<&PlayerController>,
     weapon_query: Query<(&ActiveWeaponState, &PlayerRecoil)>,
     mut root_query: Query<&mut Visibility, (With<CrosshairRoot>, Without<HudSniperScopeRoot>)>,
     mut scope_query: Query<&mut Visibility, (With<HudSniperScopeRoot>, Without<CrosshairRoot>)>,
     mut top_query: Query<
-        &mut Node,
+        (&mut Node, &mut BackgroundColor),
         (
             With<CrosshairTop>,
             Without<CrosshairBottom>,
@@ -2632,7 +3307,7 @@ fn update_dynamic_crosshair_system(
         ),
     >,
     mut bottom_query: Query<
-        &mut Node,
+        (&mut Node, &mut BackgroundColor),
         (
             With<CrosshairBottom>,
             Without<CrosshairTop>,
@@ -2641,7 +3316,7 @@ fn update_dynamic_crosshair_system(
         ),
     >,
     mut left_query: Query<
-        &mut Node,
+        (&mut Node, &mut BackgroundColor),
         (
             With<CrosshairLeft>,
             Without<CrosshairTop>,
@@ -2650,7 +3325,7 @@ fn update_dynamic_crosshair_system(
         ),
     >,
     mut right_query: Query<
-        &mut Node,
+        (&mut Node, &mut BackgroundColor),
         (
             With<CrosshairRight>,
             Without<CrosshairTop>,
@@ -2694,42 +3369,232 @@ fn update_dynamic_crosshair_system(
         return;
     };
 
-    // Dynamic crosshair spread expansion matching CS 1.6 cl_dynamiccrosshair
-    let speed = player.sim.current.horizontal_speed();
-    let on_ground = player.sim.current.on_ground;
-    let is_ducking = player.sim.current.is_ducking;
-
-    let base_gap = if state.zoom_level > 0 {
-        3.0
-    } else if is_ducking {
-        4.0
-    } else {
-        6.0
+    let base_min_dist = match cvars.size {
+        CrosshairSize::Small => 4.0,
+        CrosshairSize::Medium => 6.0,
+        CrosshairSize::Large => 8.0,
+        CrosshairSize::Auto => {
+            if player.sim.current.is_ducking {
+                4.0
+            } else {
+                6.0
+            }
+        }
     };
-    let speed_gap = if on_ground {
-        (speed * 0.04).min(14.0)
+    if dyn_state.last_weapon != Some(state.id) {
+        dyn_state.last_weapon = Some(state.id);
+        dyn_state.last_clip = state.clip;
+        dyn_state.distance = base_min_dist;
+    } else if state.clip < dyn_state.last_clip {
+        dyn_state.distance = (dyn_state.distance + 4.0).min(24.0);
+        dyn_state.last_clip = state.clip;
     } else {
-        16.0
-    };
-    let recoil_gap = (recoil.punch_pitch.abs() * 8.0).min(20.0);
-    let total_gap = (base_gap + speed_gap + recoil_gap).round();
-    let half_thick = Val::Px(-CROSSHAIR_LINE_THICK * 0.5);
-
-    for mut n in &mut top_query {
-        n.top = Val::Px(-total_gap - CROSSHAIR_LINE_LEN);
-        n.left = half_thick;
+        dyn_state.last_clip = state.clip;
     }
-    for mut n in &mut bottom_query {
+
+    dyn_state.accum_dt += time.delta_secs();
+    if dyn_state.accum_dt >= 0.01 {
+        let steps = (dyn_state.accum_dt / 0.01).floor();
+        dyn_state.accum_dt -= steps * 0.01;
+        dyn_state.distance = (dyn_state.distance - steps * 0.13).max(base_min_dist);
+    }
+
+    let speed_gap = if player.sim.current.on_ground {
+        (player.sim.current.horizontal_speed() * 0.035).min(12.0)
+    } else {
+        14.0
+    };
+    let recoil_gap = (recoil.punch_pitch.abs() * 6.0).min(16.0);
+    let total_gap = (dyn_state.distance + speed_gap + recoil_gap).round();
+    let half_thick = Val::Px(-CROSSHAIR_LINE_THICK * 0.5);
+    let line_len = match cvars.size {
+        CrosshairSize::Small => 7.0,
+        CrosshairSize::Medium | CrosshairSize::Auto => CROSSHAIR_LINE_LEN,
+        CrosshairSize::Large => 12.0,
+    };
+    let color = if player.nvg_on {
+        Color::srgba(250.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0, 0.85)
+    } else if cvars.translucent {
+        cvars.color
+    } else {
+        cvars.color.with_alpha(1.0)
+    };
+
+    for (mut n, mut bg) in &mut top_query {
+        n.top = Val::Px(-total_gap - line_len);
+        n.left = half_thick;
+        n.height = Val::Px(line_len);
+        bg.0 = color;
+    }
+    for (mut n, mut bg) in &mut bottom_query {
         n.top = Val::Px(total_gap);
         n.left = half_thick;
+        n.height = Val::Px(line_len);
+        bg.0 = color;
     }
-    for mut n in &mut left_query {
-        n.left = Val::Px(-total_gap - CROSSHAIR_LINE_LEN);
+    for (mut n, mut bg) in &mut left_query {
+        n.left = Val::Px(-total_gap - line_len);
         n.top = half_thick;
+        n.width = Val::Px(line_len);
+        bg.0 = color;
     }
-    for mut n in &mut right_query {
+    for (mut n, mut bg) in &mut right_query {
         n.left = Val::Px(total_gap);
         n.top = half_thick;
+        n.width = Val::Px(line_len);
+        bg.0 = color;
+    }
+}
+
+fn update_hud_death_notice_system(
+    time: Res<Time>,
+    mut events: EventReader<DeathNoticeEvent>,
+    mut pool: ResMut<HudDeathNoticePool>,
+    mut rows: Query<(
+        &HudDeathNoticeRow,
+        &mut Text,
+        &mut TextColor,
+        &mut Visibility,
+    )>,
+) {
+    let dt = time.delta_secs();
+    if dt > 0.0 {
+        for e in &mut pool.entries {
+            e.lifetime += dt;
+        }
+        pool.entries.retain(|e| e.lifetime < 6.0);
+    }
+
+    for ev in events.read() {
+        let hs = if ev.headshot { " [HS]" } else { "" };
+        let text = if ev.killer.is_empty() {
+            format!("{} died ({})", ev.victim, ev.weapon)
+        } else {
+            format!("{} [{}]{} {}", ev.killer, ev.weapon, hs, ev.victim)
+        };
+        let color = match ev.killer_team {
+            goldhub_game_cstrike::CsTeam::Terrorist => Color::srgb(1.0, 0.28, 0.25),
+            goldhub_game_cstrike::CsTeam::CounterTerrorist => Color::srgb(0.45, 0.68, 1.0),
+            _ => CS_HUD_AMBER,
+        };
+        pool.entries.insert(
+            0,
+            DeathNoticeEntry {
+                text,
+                color,
+                lifetime: 0.0,
+            },
+        );
+        if pool.entries.len() > 4 {
+            pool.entries.truncate(4);
+        }
+    }
+
+    for (row, mut txt, mut col, mut vis) in &mut rows {
+        if let Some(entry) = pool.entries.get(row.0) {
+            if **txt != entry.text {
+                (**txt).clone_from(&entry.text);
+            }
+            col.0 = entry.color;
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
+}
+
+fn update_hud_scoreboard_system(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    rules_state: Res<text_channels::CsGameRulesState>,
+    player_query: Query<&PlayerController>,
+    mut root_q: Query<&mut Visibility, With<HudScoreboardRoot>>,
+    mut body_q: Query<&mut Text, With<HudScoreboardBody>>,
+) {
+    let show = keyboard.pressed(KeyCode::Tab);
+    for mut vis in &mut root_q {
+        let target = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != target {
+            *vis = target;
+        }
+    }
+    if !show {
+        return;
+    }
+
+    let Ok(player) = player_query.get_single() else {
+        return;
+    };
+    let team_label = match player.team {
+        goldhub_game_cstrike::CsTeam::Terrorist => "Terrorists",
+        goldhub_game_cstrike::CsTeam::CounterTerrorist => "Counter-Terrorists",
+        _ => "Spectator",
+    };
+    let text = format!(
+        "Counter-Strike 1.6  |  CT {} : {} T\n\n\
+         Team: {team_label}\n\
+         Player: LocalPlayer   |   Money: ${}   |   HP: {:.0}   |   Ping: 0 ms",
+        rules_state.rules.ct_score,
+        rules_state.rules.t_score,
+        player.money,
+        player.health.max(0.0),
+    );
+    for mut body in &mut body_q {
+        if **body != text {
+            (**body).clone_from(&text);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_hud_nightvision_system(
+    mut commands: Commands,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    console: Res<text_channels::ConsoleOverlayState>,
+    mut player_query: Query<&mut PlayerController>,
+    mut overlay_q: Query<&mut Visibility, With<HudNvgOverlay>>,
+    search_paths: Option<Res<GameSearchPaths>>,
+    mut audio_bank: Option<ResMut<crate::audio::GoldSrcAudioBank>>,
+    mut audio_sources: Option<ResMut<Assets<AudioSource>>>,
+) {
+    let Ok(mut player) = player_query.get_single_mut() else {
+        return;
+    };
+    if !console.open
+        && keyboard.just_pressed(KeyCode::KeyN)
+        && player.has_nvg
+        && player.health > 0.0
+    {
+        player.nvg_on = !player.nvg_on;
+        let snd = if player.nvg_on {
+            "items/nvg_on.wav"
+        } else {
+            "items/nvg_off.wav"
+        };
+        if let (Some(paths), Some(bank), Some(sources)) = (
+            search_paths.as_ref(),
+            audio_bank.as_deref_mut(),
+            audio_sources.as_deref_mut(),
+        ) && let Some(h) = bank.get_or_load_sound(snd, &paths.dirs, sources)
+        {
+            commands.spawn((AudioPlayer::new(h), PlaybackSettings::DESPAWN));
+        }
+    }
+    if !player.has_nvg || player.health <= 0.0 {
+        player.nvg_on = false;
+    }
+    for mut vis in &mut overlay_q {
+        let target = if player.nvg_on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != target {
+            *vis = target;
+        }
     }
 }
 
@@ -2762,152 +3627,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_hud_health_cross_and_digits_color_sync() {
-        let mut app = App::new();
-        app.add_plugins(bevy::time::TimePlugin);
-
-        let dummy_img = Handle::default();
-        let atlas = HudAtlas {
-            digits: std::array::from_fn(|_| dummy_img.clone()),
-            divider: dummy_img.clone(),
-            cross: dummy_img.clone(),
-            suit_full: dummy_img.clone(),
-            flash_empty: dummy_img.clone(),
-            flash_full: dummy_img.clone(),
-            flash_beam: dummy_img.clone(),
-            dollar: dummy_img.clone(),
-            minus: dummy_img.clone(),
-            plus: dummy_img.clone(),
-            c4_icon: dummy_img.clone(),
-            defuser_icon: dummy_img.clone(),
-            buyzone_icon: dummy_img.clone(),
-            rescue_icon: dummy_img.clone(),
-            escape_icon: dummy_img.clone(),
-            vipsafety_icon: dummy_img.clone(),
-            stopwatch: dummy_img.clone(),
-            buckets: std::array::from_fn(|_| dummy_img.clone()),
-            selection_frame: None,
-            sniper_scope: None,
-            scope_bezel: dummy_img.clone(),
-            ammo_icons: HashMap::new(),
-            weapon_cards: HashMap::new(),
-        };
-        app.insert_resource(atlas);
-
-        let cross_ent = app
-            .world_mut()
-            .spawn((
-                HudHealthCrossIcon,
-                ImageNode::new(dummy_img.clone()).with_color(CS_HUD_AMBER),
-            ))
-            .id();
-
-        let digit_ent = app
-            .world_mut()
-            .spawn((
-                HudHealthDigit(2),
-                ImageNode::new(dummy_img).with_color(CS_HUD_AMBER),
-                Visibility::Inherited,
-            ))
-            .id();
-
-        let player_ent = app
-            .world_mut()
-            .spawn(PlayerController {
-                health: 100.0,
-                ..default()
-            })
-            .id();
-
-        app.add_systems(Update, update_hud_health_armor_system);
-        app.update();
-
-        // Full HP -> amber cross and digits
-        assert_eq!(
-            app.world().get::<ImageNode>(cross_ent).unwrap().color,
-            CS_HUD_AMBER
-        );
-        assert_eq!(
-            app.world().get::<ImageNode>(digit_ent).unwrap().color,
-            CS_HUD_AMBER
-        );
-
-        // Low HP (<= 25) -> cross and digits turn red in sync
-        app.world_mut()
-            .get_mut::<PlayerController>(player_ent)
-            .unwrap()
-            .health = 20.0;
-        app.update();
-
-        assert_eq!(
-            app.world().get::<ImageNode>(cross_ent).unwrap().color,
-            CS_HUD_RED
-        );
-        assert_eq!(
-            app.world().get::<ImageNode>(digit_ent).unwrap().color,
-            CS_HUD_RED
-        );
-    }
-
-    #[test]
-    fn test_hud_pickup_history_stack_and_fade() {
-        let mut app = App::new();
-        app.add_plugins(bevy::time::TimePlugin);
-        app.init_resource::<HudHistoryResource>();
-        app.add_event::<ItemPickupEvent>();
-
-        let dummy_img = Handle::default();
-        let atlas = HudAtlas {
-            digits: std::array::from_fn(|_| dummy_img.clone()),
-            divider: dummy_img.clone(),
-            cross: dummy_img.clone(),
-            suit_full: dummy_img.clone(),
-            flash_empty: dummy_img.clone(),
-            flash_full: dummy_img.clone(),
-            flash_beam: dummy_img.clone(),
-            dollar: dummy_img.clone(),
-            minus: dummy_img.clone(),
-            plus: dummy_img.clone(),
-            c4_icon: dummy_img.clone(),
-            defuser_icon: dummy_img.clone(),
-            buyzone_icon: dummy_img.clone(),
-            rescue_icon: dummy_img.clone(),
-            escape_icon: dummy_img.clone(),
-            vipsafety_icon: dummy_img.clone(),
-            stopwatch: dummy_img.clone(),
-            buckets: std::array::from_fn(|_| dummy_img.clone()),
-            selection_frame: None,
-            sniper_scope: None,
-            scope_bezel: dummy_img,
-            ammo_icons: HashMap::new(),
-            weapon_cards: HashMap::new(),
-        };
-        app.insert_resource(atlas);
-
-        let slot0 = app
-            .world_mut()
-            .spawn((HudPickupSlot(0), ImageNode::default(), Visibility::Hidden))
-            .id();
-
-        app.add_systems(Update, update_hud_pickup_history_system);
-
-        app.world_mut().send_event(ItemPickupEvent {
-            weapon_id: Some(WeaponId::C4),
-            ammo_caliber: None,
-            is_defuser: false,
-        });
-        app.update();
-
-        assert_eq!(
-            *app.world().get::<Visibility>(slot0).unwrap(),
-            Visibility::Inherited
-        );
-        let history = app.world().resource::<HudHistoryResource>();
-        assert_eq!(history.entries.len(), 1);
-        assert_eq!(history.entries[0].lifetime, 0.0);
-    }
-
     fn dummy_test_atlas(
         dummy_img: Handle<Image>,
         minus_handle: Handle<Image>,
@@ -2918,6 +3637,9 @@ mod tests {
             divider: dummy_img.clone(),
             cross: dummy_img.clone(),
             suit_full: dummy_img.clone(),
+            suit_empty: dummy_img.clone(),
+            suithelmet_full: dummy_img.clone(),
+            suithelmet_empty: dummy_img.clone(),
             flash_empty: dummy_img.clone(),
             flash_full: dummy_img.clone(),
             flash_beam: dummy_img.clone(),
@@ -2941,15 +3663,158 @@ mod tests {
     }
 
     #[test]
+    fn test_hud_health_cross_and_digits_color_sync() {
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin);
+        app.insert_resource(Assets::<HudAdditiveMaterial>::default());
+
+        let dummy_img = Handle::default();
+        app.insert_resource(dummy_test_atlas(
+            dummy_img.clone(),
+            dummy_img.clone(),
+            dummy_img.clone(),
+        ));
+
+        let cross_mat = app
+            .world_mut()
+            .resource_mut::<Assets<HudAdditiveMaterial>>()
+            .add(HudAdditiveMaterial::new(dummy_img.clone(), CS_HUD_AMBER));
+        let digit_mat = app
+            .world_mut()
+            .resource_mut::<Assets<HudAdditiveMaterial>>()
+            .add(HudAdditiveMaterial::new(dummy_img, CS_HUD_AMBER));
+
+        let cross_ent = app
+            .world_mut()
+            .spawn((HudHealthCrossIcon, MaterialNode(cross_mat.clone())))
+            .id();
+
+        let digit_ent = app
+            .world_mut()
+            .spawn((
+                HudHealthDigit(2),
+                MaterialNode(digit_mat.clone()),
+                Visibility::Inherited,
+            ))
+            .id();
+
+        let player_ent = app
+            .world_mut()
+            .spawn(PlayerController {
+                health: 100.0,
+                ..default()
+            })
+            .id();
+
+        app.add_systems(Update, update_hud_health_armor_system);
+        app.update();
+
+        // Full HP -> amber cross and digits
+        let mats = app.world().resource::<Assets<HudAdditiveMaterial>>();
+        assert_eq!(
+            mats.get(
+                app.world()
+                    .get::<MaterialNode<HudAdditiveMaterial>>(cross_ent)
+                    .unwrap()
+                    .id()
+            )
+            .unwrap()
+            .uniform
+            .color,
+            LinearRgba::from(CS_HUD_AMBER)
+        );
+        assert_eq!(
+            mats.get(
+                app.world()
+                    .get::<MaterialNode<HudAdditiveMaterial>>(digit_ent)
+                    .unwrap()
+                    .id()
+            )
+            .unwrap()
+            .uniform
+            .color,
+            LinearRgba::from(CS_HUD_AMBER)
+        );
+
+        // Low HP (<= 25) -> cross and digits turn red in sync
+        app.world_mut()
+            .get_mut::<PlayerController>(player_ent)
+            .unwrap()
+            .health = 20.0;
+        app.update();
+
+        let mats = app.world().resource::<Assets<HudAdditiveMaterial>>();
+        assert_eq!(
+            mats.get(&cross_mat).unwrap().uniform.color,
+            LinearRgba::from(CS_HUD_RED)
+        );
+        assert_eq!(
+            mats.get(&digit_mat).unwrap().uniform.color,
+            LinearRgba::from(CS_HUD_RED)
+        );
+    }
+
+    #[test]
+    fn test_hud_pickup_history_stack_and_fade() {
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin);
+        app.insert_resource(Assets::<HudAdditiveMaterial>::default());
+        app.init_resource::<HudHistoryResource>();
+        app.add_event::<ItemPickupEvent>();
+
+        let dummy_img = Handle::default();
+        app.insert_resource(dummy_test_atlas(
+            dummy_img.clone(),
+            dummy_img.clone(),
+            dummy_img.clone(),
+        ));
+
+        let slot_mat = app
+            .world_mut()
+            .resource_mut::<Assets<HudAdditiveMaterial>>()
+            .add(HudAdditiveMaterial::new(dummy_img, CS_HUD_AMBER));
+        let slot0 = app
+            .world_mut()
+            .spawn((
+                HudPickupSlot(0),
+                MaterialNode(slot_mat),
+                Node::default(),
+                Visibility::Hidden,
+            ))
+            .id();
+
+        app.add_systems(Update, update_hud_pickup_history_system);
+
+        app.world_mut().send_event(ItemPickupEvent {
+            weapon_id: Some(WeaponId::C4),
+            ammo_caliber: None,
+            is_defuser: false,
+            is_kevlar: false,
+        });
+        app.update();
+
+        assert_eq!(
+            *app.world().get::<Visibility>(slot0).unwrap(),
+            Visibility::Inherited
+        );
+        let history = app.world().resource::<HudHistoryResource>();
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].size, Vec2::new(32.0, 32.0));
+        assert_eq!(history.entries[0].lifetime, 0.0);
+    }
+
+    #[test]
     fn test_hud_money_delta_animation_show_and_fade() {
         let mut app = App::new();
         app.init_resource::<Time>();
+        app.init_resource::<HudBlinkAcct>();
+        app.insert_resource(Assets::<HudAdditiveMaterial>::default());
 
         let dummy_img = Handle::default();
         let minus_handle = Handle::weak_from_u128(0x1111_2222);
         let plus_handle = Handle::weak_from_u128(0x3333_4444);
         app.insert_resource(dummy_test_atlas(
-            dummy_img,
+            dummy_img.clone(),
             minus_handle.clone(),
             plus_handle,
         ));
@@ -2965,24 +3830,37 @@ mod tests {
             .world_mut()
             .spawn((HudMoneyDeltaRoot, Visibility::Hidden))
             .id();
-        let delta_sign = app
+        let sign_mat = app
             .world_mut()
-            .spawn((HudMoneyDeltaSign, ImageNode::default(), Node::default()))
+            .resource_mut::<Assets<HudAdditiveMaterial>>()
+            .add(HudAdditiveMaterial::new(dummy_img.clone(), CS_HUD_AMBER));
+        let delta_digit_mat = app
+            .world_mut()
+            .resource_mut::<Assets<HudAdditiveMaterial>>()
+            .add(HudAdditiveMaterial::new(dummy_img.clone(), CS_HUD_AMBER));
+        let dollar_mat = app
+            .world_mut()
+            .resource_mut::<Assets<HudAdditiveMaterial>>()
+            .add(HudAdditiveMaterial::new(dummy_img, CS_HUD_AMBER));
+        let _delta_sign = app
+            .world_mut()
+            .spawn((
+                HudMoneyDeltaSign,
+                MaterialNode(sign_mat.clone()),
+                Node::default(),
+            ))
             .id();
         let delta_digit = app
             .world_mut()
             .spawn((
                 HudMoneyDeltaDigit(2),
-                ImageNode::default(),
+                MaterialNode(delta_digit_mat),
                 Visibility::Hidden,
             ))
             .id();
-        let dollar_ent = app
+        let _dollar_ent = app
             .world_mut()
-            .spawn((
-                HudMoneyDollar,
-                ImageNode::default().with_color(CS_HUD_AMBER),
-            ))
+            .spawn((HudMoneyDollar, MaterialNode(dollar_mat.clone())))
             .id();
 
         app.add_systems(Update, update_hud_money_system);
@@ -3003,23 +3881,13 @@ mod tests {
             *app.world().get::<Visibility>(delta_root).unwrap(),
             Visibility::Inherited
         );
-        assert_eq!(
-            app.world().get::<ImageNode>(delta_sign).unwrap().image,
-            minus_handle
-        );
+        let mats = app.world().resource::<Assets<HudAdditiveMaterial>>();
+        assert_eq!(mats.get(&sign_mat).unwrap().texture, minus_handle);
         assert_eq!(
             *app.world().get::<Visibility>(delta_digit).unwrap(),
             Visibility::Inherited
         );
-        assert!(
-            app.world()
-                .get::<ImageNode>(dollar_ent)
-                .unwrap()
-                .color
-                .to_srgba()
-                .red
-                > 0.9
-        );
+        assert!(mats.get(&dollar_mat).unwrap().uniform.color.red > 0.9);
 
         // Advance past 5.0s fade window -> delta hides and `$` settles back to CS_HUD_AMBER
         app.world_mut()
@@ -3030,9 +3898,82 @@ mod tests {
             *app.world().get::<Visibility>(delta_root).unwrap(),
             Visibility::Hidden
         );
+        let mats = app.world().resource::<Assets<HudAdditiveMaterial>>();
         assert_eq!(
-            app.world().get::<ImageNode>(dollar_ent).unwrap().color,
-            CS_HUD_AMBER
+            mats.get(&dollar_mat).unwrap().uniform.color,
+            LinearRgba::from(CS_HUD_AMBER)
         );
+    }
+
+    #[test]
+    fn test_hud_phase2_3digit_clip_and_armor_helmet_gauge() {
+        let mut app = App::new();
+        app.insert_resource(Assets::<HudAdditiveMaterial>::default());
+        let dummy_img = Handle::default();
+        let helmet_handle = Handle::weak_from_u128(0x5555_6666);
+        let mut atlas = dummy_test_atlas(dummy_img.clone(), dummy_img.clone(), dummy_img);
+        atlas.suithelmet_full = helmet_handle.clone();
+        let digit1_handle = Handle::weak_from_u128(0x7777_8888);
+        atlas.digits[1] = digit1_handle.clone();
+        app.insert_resource(atlas);
+
+        let clip0_mat = app
+            .world_mut()
+            .resource_mut::<Assets<HudAdditiveMaterial>>()
+            .add(HudAdditiveMaterial::new(Handle::default(), CS_HUD_AMBER));
+        let clip0_ent = app
+            .world_mut()
+            .spawn((
+                HudClipDigit(0),
+                MaterialNode(clip0_mat.clone()),
+                Visibility::Hidden,
+                Node::default(),
+            ))
+            .id();
+        app.world_mut().spawn(ActiveWeaponState {
+            id: WeaponId::M249,
+            clip: 100,
+            reserve: 200,
+            ..default()
+        });
+
+        let suit_full_mat = app
+            .world_mut()
+            .resource_mut::<Assets<HudAdditiveMaterial>>()
+            .add(HudAdditiveMaterial::new(Handle::default(), CS_HUD_AMBER));
+        let suit_full_ent = app
+            .world_mut()
+            .spawn((
+                HudArmorSuitFull,
+                MaterialNode(suit_full_mat.clone()),
+                Node::default(),
+                Visibility::Hidden,
+            ))
+            .id();
+        app.world_mut().spawn(PlayerController {
+            health: 100.0,
+            armor: 50.0,
+            has_helmet: true,
+            ..default()
+        });
+
+        app.add_systems(
+            Update,
+            (update_hud_ammo_system, update_hud_health_armor_system),
+        );
+        app.update();
+
+        let mats = app.world().resource::<Assets<HudAdditiveMaterial>>();
+        assert_eq!(
+            *app.world().get::<Visibility>(clip0_ent).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(mats.get(&clip0_mat).unwrap().texture, digit1_handle);
+        assert_eq!(
+            *app.world().get::<Visibility>(suit_full_ent).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(mats.get(&suit_full_mat).unwrap().texture, helmet_handle);
+        assert!((mats.get(&suit_full_mat).unwrap().uniform.uv_rect.y - 0.5).abs() < 1e-4);
     }
 }

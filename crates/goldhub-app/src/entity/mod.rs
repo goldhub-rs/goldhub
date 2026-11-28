@@ -2725,6 +2725,7 @@ pub fn update_defuse_kit_pickups_system(
                 weapon_id: None,
                 ammo_caliber: None,
                 is_defuser: true,
+                is_kevlar: false,
             });
             if let (Some(paths), Some(bank), Some(sources)) = (
                 search_paths.as_ref(),
