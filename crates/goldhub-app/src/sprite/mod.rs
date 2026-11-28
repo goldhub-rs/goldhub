@@ -10,10 +10,17 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MaterialPlugin,
+};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
+use bevy::render::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::render::render_asset::RenderAssetUsages;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    AsBindGroup, CompareFunction, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    TextureDimension, TextureFormat,
+};
 use bevy::render::view::RenderLayers;
 use goldhub_formats::codecs::AssetDecoder;
 use goldhub_formats::codecs::legacy::{SpriteData, SpriteDecoder, Wad3Decoder};
@@ -30,8 +37,40 @@ pub struct SpriteAsset {
     pub tex_format: u32,
 }
 
+/// Pipeline extension disabling depth testing (`GL_DEPTH_TEST` off) for GoldSrc `kRenderGlow` halos.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct GlowNoDepthExtension {}
+
+impl MaterialExtension for GlowNoDepthExtension {
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(ref mut ds) = descriptor.depth_stencil {
+            ds.depth_compare = CompareFunction::Always;
+            ds.depth_write_enabled = false;
+        }
+        Ok(())
+    }
+}
+
+/// Additive unlit material rendered without depth clipping for GoldSrc `env_glow` entities.
+pub type GlowMaterial = ExtendedMaterial<StandardMaterial, GlowNoDepthExtension>;
+
+/// Runtime component driving `R_SpriteGlowBlend` LOS visibility and distance dissipation for `env_glow`.
+#[derive(Component, Debug, Clone)]
+pub struct EnvGlowSprite {
+    pub origin: Vec3,
+    pub base_size: f32,
+    pub base_rgb: [f32; 3],
+    pub base_alpha: f32,
+    pub renderfx: u32,
+}
+
 /// Resource managing decoded sprites and materials.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct SpriteStore {
     pub sprites: HashMap<String, SpriteAsset>,
     pub decals: HashMap<String, Handle<StandardMaterial>>,
@@ -50,6 +89,36 @@ pub struct SpriteStore {
     pub bullet_tracer_mat: Option<Handle<StandardMaterial>>,
     pub grenade_fallback_mat: Option<Handle<StandardMaterial>>,
     pub flashlight_mat: Option<Handle<StandardMaterial>>,
+    /// Cvar `r_decal_corner_wrap` toggle (`true` enables L-corner perpendicular face projection).
+    pub corner_wrap_enabled: bool,
+    /// Maximum distance (world units) from a perpendicular L-corner plane for wrap projection.
+    pub corner_wrap_dist: f32,
+}
+
+impl Default for SpriteStore {
+    fn default() -> Self {
+        Self {
+            sprites: HashMap::new(),
+            decals: HashMap::new(),
+            decals_wad_cache: None,
+            unit_quad_mesh: None,
+            spark_streak_mesh: None,
+            spark_mat_bright: None,
+            spark_mat_amber: None,
+            smoke_cloud_mesh: None,
+            spark_dot_mat: None,
+            brass_mesh: None,
+            brass_mat: None,
+            unit_sphere_mesh: None,
+            blood_mat: None,
+            dust_puff_mat: None,
+            bullet_tracer_mat: None,
+            grenade_fallback_mat: None,
+            flashlight_mat: None,
+            corner_wrap_enabled: true,
+            corner_wrap_dist: 3.5,
+        }
+    }
 }
 
 impl SpriteStore {
@@ -792,7 +861,7 @@ pub fn spawn_breakable_explosion_sprite(
     }
 }
 
-/// Spawns a stationary additive glowing billboard halo for BSP `env_glow` entities (e.g. `sprites/flare1.spr`).
+/// Spawns a stationary additive glowing billboard halo for BSP `env_glow` entities (`kRenderGlow` parity).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_env_glow_sprite(
     commands: &mut Commands,
@@ -801,10 +870,12 @@ pub fn spawn_env_glow_sprite(
     rgb: [u8; 3],
     renderamt: u8,
     scale: f32,
+    renderfx: u32,
     sprite_store: &mut SpriteStore,
     search_paths: &GameSearchPaths,
     images: &mut ResMut<Assets<Image>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
+    glow_materials: &mut ResMut<Assets<GlowMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
 ) {
     let spr_path = if model_path.is_empty() {
@@ -824,43 +895,44 @@ pub fn spawn_env_glow_sprite(
         return;
     };
 
-    let amt = (f32::from(renderamt) / 255.0).clamp(0.15, 1.0);
+    let amt = (f32::from(renderamt) / 255.0).clamp(0.1, 1.0);
     let r = (f32::from(rgb[0]) / 255.0) * amt;
     let g = (f32::from(rgb[1]) / 255.0) * amt;
     let b = (f32::from(rgb[2]) / 255.0) * amt;
 
-    let glow_key = format!(
-        "__glow:{spr_path}:{}:{}:{}:{renderamt}",
-        rgb[0], rgb[1], rgb[2]
-    );
-    let mat_handle = if let Some(cached) = sprite_store.decals.get(&glow_key) {
-        cached.clone()
-    } else {
-        let h = materials.add(StandardMaterial {
-            base_color: Color::srgb(r, g, b),
+    let mat_handle = glow_materials.add(ExtendedMaterial {
+        base: StandardMaterial {
+            base_color: Color::srgba(r, g, b, amt),
             base_color_texture: Some(base_tex),
             emissive: LinearRgba::new(r, g, b, 1.0),
             alpha_mode: AlphaMode::Add,
             unlit: true,
             cull_mode: None,
             ..default()
-        });
-        sprite_store.decals.insert(glow_key, h.clone());
-        h
-    };
+        },
+        extension: GlowNoDepthExtension {},
+    });
 
-    let world_size = sprite.width.max(32) as f32 * scale.clamp(0.25, 4.0) * 0.85;
+    // GoldSrc gl_sprite.c: R_DrawSpriteQuad uses full sprite dimensions * scale (64.0 * 1.0 = 64.0)
+    let world_size = sprite.width.max(32) as f32 * scale.clamp(0.25, 4.0);
     let quad = sprite_store.get_or_create_unit_quad(meshes);
     commands.spawn((
         Mesh3d(quad),
         MeshMaterial3d(mat_handle),
         Transform::from_translation(origin).with_scale(Vec3::splat(world_size)),
+        Visibility::default(),
         bevy::render::view::NoFrustumCulling,
-        BillboardSprite,
+        EnvGlowSprite {
+            origin,
+            base_size: world_size,
+            base_rgb: [r, g, b],
+            base_alpha: amt,
+            renderfx,
+        },
     ));
 }
 
-/// Spawns 20 billowing CS 1.6 smoke cloud billboards when a smoke grenade deploys (`sprites/gas_puff_01.spr`, 22s).
+/// Spawns 20 billowing CS 1.6 smoke cloud billboards when a smoke grenade deploys (`sprites/gas_puff_01.spr`, 29.17s).
 pub fn spawn_smoke_cloud(
     commands: &mut Commands,
     origin: Vec3,
@@ -892,26 +964,21 @@ pub fn spawn_smoke_cloud(
     };
 
     // CS 1.6 EV_CreateSmoke 1:1 parity:
-    // 20 billowing animated clouds clustered in [-100, 100] at origin.z + 30,
-    // gentle drift ([-5, 5] u/s), 15s hold at full opacity, then 14s smooth fade out (29s total).
+    // 20 flat-level clouds spread across [-100, 100] at origin.y + 30.0,
+    // horizontal drift ([-5, 5] u/s, 0 vertical), wispy neutral-gray translucency,
+    // 15s hold at peak density, then 255/18 = 14.17s linear fade out.
     for i in 0..20 {
         let offset = if i == 0 {
             Vec3::new(0.0, 30.0, 0.0)
         } else {
-            Vec3::new(
-                rand_unit() * 100.0,
-                30.0 + (i % 5) as f32 * 8.0 + rand_unit() * 6.0,
-                rand_unit() * 100.0,
-            )
+            Vec3::new(rand_unit() * 100.0, 30.0, rand_unit() * 100.0)
         };
-        let drift_vel = Vec3::new(
-            rand_unit() * 5.0,
-            1.2 + rand_unit() * 1.5,
-            rand_unit() * 5.0,
-        );
-        let gray = (210.0 + (i % 5) as f32 * 5.0) / 255.0;
+        let drift_vel = Vec3::new(rand_unit() * 5.0, 0.0, rand_unit() * 5.0);
+        // Match OpenGL non-sRGB lit cloud appearance (~152..168/255) & preserve internal cloud wisps
+        let gray = (152.0 + (i % 5) as f32 * 4.0) / 255.0;
+        let base_alpha = 0.58;
         let cloud_mat = materials.add(StandardMaterial {
-            base_color: Color::srgba(gray, gray, gray, 0.92),
+            base_color: Color::srgba(gray, gray, gray, base_alpha),
             base_color_texture: tex_handle.clone(),
             alpha_mode: AlphaMode::Blend,
             unlit: true,
@@ -923,18 +990,18 @@ pub fn spawn_smoke_cloud(
             Mesh3d(mesh.clone()),
             MeshMaterial3d(cloud_mat.clone()),
             OwnedParticleMaterial(cloud_mat.clone()),
-            Transform::from_translation(origin + offset).with_scale(Vec3::splat(0.65)),
+            Transform::from_translation(origin + offset).with_scale(Vec3::splat(0.70)),
             bevy::render::view::NoFrustumCulling,
             SmokeBillboardParticle {
                 velocity: drift_vel,
                 lifetime: 0.0,
-                max_lifetime: 29.0,
+                max_lifetime: 29.17,
                 hold_fade_at: 15.0,
-                start_scale: 0.65,
-                end_scale: 1.45,
-                grow_duration: 2.2,
+                start_scale: 0.70,
+                end_scale: 1.52,
+                grow_duration: 0.85,
                 base_rgb: [gray, gray, gray],
-                base_alpha: 0.92,
+                base_alpha,
             },
             AnimatedSprite {
                 materials: vec![cloud_mat],
@@ -1400,7 +1467,14 @@ fn spawn_clipped_decal_on_index(
         }
         let signed_dist = local_hit.dot(face.normal) - face.plane_dist;
         let plane_delta = signed_dist.abs();
-        if (ndot > 0.7 && plane_delta > 1.5) || plane_delta >= half {
+        let is_coplanar = ndot > 0.7;
+        if is_coplanar {
+            if plane_delta > 1.5 {
+                continue;
+            }
+        } else if !sprite_store.corner_wrap_enabled
+            || plane_delta > sprite_store.corner_wrap_dist.min(half)
+        {
             continue;
         }
 
@@ -2527,28 +2601,100 @@ pub fn update_weather_rain_system(
     rain_store.rng_seed = seed;
 }
 
+/// Orients `kRenderGlow` halos (`env_glow`) toward camera, runs `EV_VisTraceLine` occlusion checks,
+/// and applies `R_SpriteGlowBlend` distance scaling unless `kRenderFxNoDissipation` (14) is set.
+#[allow(clippy::type_complexity)]
+pub fn update_env_glows_system(
+    camera_query: Query<&GlobalTransform, (With<Camera3d>, With<crate::player::PlayerController>)>,
+    collision_res: Option<Res<crate::player::LevelCollisionResource>>,
+    mut glow_materials: ResMut<Assets<GlowMaterial>>,
+    mut query: Query<(
+        &EnvGlowSprite,
+        &mut Transform,
+        &mut Visibility,
+        &MeshMaterial3d<GlowMaterial>,
+    )>,
+) {
+    let Ok(cam_t) = camera_query.get_single() else {
+        return;
+    };
+    let cam_pos = cam_t.translation();
+    let cam_forward = cam_t.forward().as_vec3();
+    let facing = Quat::from_rotation_arc(Vec3::Z, -cam_forward);
+    let col_model = collision_res.as_ref().and_then(|r| r.model.as_ref());
+
+    for (glow, mut tf, mut vis, mat_h) in &mut query {
+        tf.rotation = facing;
+        let dist = glow.origin.distance(cam_pos);
+
+        if let Some(col) = col_model {
+            use goldhub_physics::WorldTrace;
+            let bsp = goldhub_physics::BspWorldCollision::new(col);
+            let tr = bsp.trace_player_hull(
+                [cam_pos.x, -cam_pos.z, cam_pos.y],
+                [glow.origin.x, -glow.origin.z, glow.origin.y],
+                0,
+            );
+            if (1.0 - tr.fraction) * dist > 8.0 {
+                if *vis != Visibility::Hidden {
+                    *vis = Visibility::Hidden;
+                }
+                continue;
+            }
+        }
+
+        if *vis != Visibility::Inherited {
+            *vis = Visibility::Inherited;
+        }
+
+        let (brightness, world_size) = if glow.renderfx == 14 {
+            (1.0, glow.base_size)
+        } else {
+            let b = (19_000.0 / (dist * dist).max(1.0)).clamp(0.05, 1.0);
+            let s = glow.base_size * (dist * (1.0 / 200.0)).max(0.25);
+            (b, s)
+        };
+        tf.scale = Vec3::splat(world_size);
+
+        if let Some(mat) = glow_materials.get_mut(&mat_h.0) {
+            let a = glow.base_alpha * brightness;
+            let r = glow.base_rgb[0] * brightness;
+            let g = glow.base_rgb[1] * brightness;
+            let b = glow.base_rgb[2] * brightness;
+            mat.base.base_color = Color::srgba(r, g, b, a);
+            mat.base.emissive = LinearRgba::new(r, g, b, 1.0);
+        }
+    }
+}
+
 pub struct SpritePlugin;
 
 impl Plugin for SpritePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SpriteStore>();
-        app.init_resource::<WeatherRainStore>();
-        app.add_systems(
-            Update,
-            (
-                update_animated_sprites_system,
-                update_billboard_sprites_system,
-                update_smoke_particles_system,
-                update_spark_streaks_system,
-                update_spark_showers_system,
-                update_delayed_smokes_system,
-                update_rising_smoke_sprites_system,
-                update_wall_puff_particles_system,
-                update_weather_rain_system,
-                update_flicker_particles_system,
-                update_bullet_decals_system,
-            ),
-        );
+        if app.is_plugin_added::<AssetPlugin>() {
+            app.add_plugins(MaterialPlugin::<GlowMaterial>::default());
+        } else {
+            app.init_resource::<Assets<GlowMaterial>>();
+        }
+        app.init_resource::<SpriteStore>()
+            .init_resource::<WeatherRainStore>()
+            .add_systems(
+                Update,
+                (
+                    update_animated_sprites_system,
+                    update_billboard_sprites_system,
+                    update_env_glows_system,
+                    update_smoke_particles_system,
+                    update_spark_streaks_system,
+                    update_spark_showers_system,
+                    update_delayed_smokes_system,
+                    update_rising_smoke_sprites_system,
+                    update_wall_puff_particles_system,
+                    update_weather_rain_system,
+                    update_flicker_particles_system,
+                    update_bullet_decals_system,
+                ),
+            );
     }
 }
 

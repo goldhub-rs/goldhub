@@ -15,11 +15,12 @@ use crate::sprite::{
     spawn_surface_decal, spawn_wall_sparks,
 };
 use crate::studio::animation::StudioAnimatedModel;
-use crate::studio::store::{StudioModelStore, spawn_model_submesh_children};
+use crate::studio::store::StudioModelStore;
 use crate::studio::viewmodel::{VIEWMODEL_RENDER_LAYER, ViewModelWeapon};
 use crate::studio::world_entity::{EntityCollisionBounds, HostageEntity, WorldStudioEntity};
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
+use bevy::render::mesh::skinning::SkinnedMeshInverseBindposes;
 
 pub use goldhub_game_cstrike::{WeaponDef, WeaponId, WeaponSlot, get_weapon_def};
 
@@ -420,6 +421,7 @@ fn equip_viewmodel_weapon(
     images: &mut ResMut<Assets<Image>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
+    bindposes: &mut ResMut<Assets<SkinnedMeshInverseBindposes>>,
     vm_query: &mut Query<(Entity, &mut StudioAnimatedModel), With<ViewModelWeapon>>,
 ) {
     let Some(weapon_id) = slot_data.id else {
@@ -463,10 +465,7 @@ fn equip_viewmodel_weapon(
     }
 
     for (vm_entity, mut anim) in vm_query.iter_mut() {
-        for (child_ent, mesh_handle, _) in anim.mesh_entities.drain(..) {
-            meshes.remove(&mesh_handle);
-            commands.entity(child_ent).despawn_recursive();
-        }
+        anim.despawn_skinned_children(commands);
 
         if let Some(model_data) =
             model_store.get_or_load(def.v_model, search_paths, images, materials)
@@ -498,15 +497,18 @@ fn equip_viewmodel_weapon(
                 .map_or(30.0, |s| s.fps);
             anim.set_sequence(deploy_anim_idx, deploy_fps, false);
 
-            anim.mesh_entities = spawn_model_submesh_children(
+            let spawned = model_store.spawn_skinned_model_submesh_children(
                 commands,
                 vm_entity,
                 &model_data,
+                def.v_model,
                 deploy_anim_idx,
                 true,
                 Some(VIEWMODEL_RENDER_LAYER),
                 meshes,
+                bindposes,
             );
+            anim.apply_spawned_skin(spawned);
         }
     }
 }
@@ -526,6 +528,7 @@ fn commit_weapon_slot_switch(
     images: &mut ResMut<Assets<Image>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
+    bindposes: &mut ResMut<Assets<SkinnedMeshInverseBindposes>>,
     vm_query: &mut Query<(Entity, &mut StudioAnimatedModel), With<ViewModelWeapon>>,
 ) {
     let old_slot = inv.active_slot;
@@ -579,6 +582,7 @@ fn commit_weapon_slot_switch(
         images,
         materials,
         meshes,
+        bindposes,
         vm_query,
     );
     if let Some(id) = incoming_slot.id {
@@ -701,6 +705,7 @@ pub fn weapon_switch_system(
                                 &mut vfx.images,
                                 &mut vfx.materials,
                                 &mut vfx.meshes,
+                                &mut vfx.bindposes,
                                 &mut vm_query,
                             );
                         }
@@ -724,6 +729,7 @@ pub fn weapon_switch_system(
                 &mut vfx.images,
                 &mut vfx.materials,
                 &mut vfx.meshes,
+                &mut vfx.bindposes,
                 &mut vm_query,
             );
             continue;
@@ -772,6 +778,7 @@ pub fn weapon_switch_system(
                     &mut vfx.images,
                     &mut vfx.materials,
                     &mut vfx.meshes,
+                    &mut vfx.bindposes,
                     &mut vm_query,
                 );
                 continue;
@@ -800,6 +807,7 @@ pub fn weapon_switch_system(
                         &mut vfx.images,
                         &mut vfx.materials,
                         &mut vfx.meshes,
+                        &mut vfx.bindposes,
                         &mut vm_query,
                     );
                 }
@@ -866,6 +874,7 @@ pub fn weapon_switch_system(
                     &mut vfx.images,
                     &mut vfx.materials,
                     &mut vfx.meshes,
+                    &mut vfx.bindposes,
                     &mut vm_query,
                 );
             } else if let Some(next_slot) = inv.next_occupied_slot(true) {
@@ -883,6 +892,7 @@ pub fn weapon_switch_system(
                     &mut vfx.images,
                     &mut vfx.materials,
                     &mut vfx.meshes,
+                    &mut vfx.bindposes,
                     &mut vm_query,
                 );
             }
@@ -908,6 +918,7 @@ pub fn weapon_switch_system(
                         &mut vfx.images,
                         &mut vfx.materials,
                         &mut vfx.meshes,
+                        &mut vfx.bindposes,
                         &mut vm_query,
                     );
                 }
@@ -1006,10 +1017,8 @@ pub fn handle_round_reset_combat_system(
     }
     pending.open = false;
     pending.consume_next_attack = false;
-    for anim in &transient_models {
-        for (_, mesh_handle, _) in &anim.mesh_entities {
-            vfx.meshes.remove(mesh_handle);
-        }
+    for _anim in &transient_models {
+        // Shared StudioModelStore GPU meshes remain cached across rounds; entities are despawned recursively below.
     }
     for ent in &transient_query {
         commands.entity(ent).despawn_recursive();
@@ -1038,6 +1047,7 @@ pub fn handle_round_reset_combat_system(
             &mut vfx.images,
             &mut vfx.materials,
             &mut vfx.meshes,
+            &mut vfx.bindposes,
             &mut vm_query,
         );
     }
@@ -1059,7 +1069,10 @@ pub fn weapon_drop_and_pickup_system(
     mut model_store: ResMut<StudioModelStore>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut bindposes): (
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    ),
     mut player_query: Query<(
         &mut PlayerController,
         &mut PlayerWeaponInventory,
@@ -1152,14 +1165,6 @@ pub fn weapon_drop_and_pickup_system(
                     .insert((Mesh3d(mesh_h), MeshMaterial3d(mat_h)));
             }
 
-            play_ui_sound(
-                &mut commands,
-                "items/weapondrop1.wav",
-                &audio.search_paths,
-                &mut audio.audio_bank,
-                &mut audio.audio_sources,
-            );
-
             // Remove dropped weapon from current bucket and fall back to next item or remaining slot
             let b_idx = (cur_slot - 1) as usize;
             if !inv.bucket_weapons[b_idx].is_empty() {
@@ -1188,6 +1193,7 @@ pub fn weapon_drop_and_pickup_system(
                         &mut images,
                         &mut materials,
                         &mut meshes,
+                        &mut bindposes,
                         &mut vm_query,
                     );
                 }
@@ -1208,6 +1214,7 @@ pub fn weapon_drop_and_pickup_system(
                     &mut images,
                     &mut materials,
                     &mut meshes,
+                    &mut bindposes,
                     &mut vm_query,
                 );
             }
@@ -1249,24 +1256,17 @@ pub fn weapon_drop_and_pickup_system(
                         .normalize_or_zero();
                     let endpos = Vec3::new(tr.endpos[0], tr.endpos[2], -tr.endpos[1]);
                     if n.y > 0.7 {
-                        // Floor collision (SV_Physics_Toss): slide with surface friction until velocity drops
-                        let horiz_speed =
-                            Vec2::new(dropped.velocity.x, dropped.velocity.z).length();
-                        if horiz_speed < 45.0 {
-                            dt_tf.translation = endpos;
-                            dropped.velocity = Vec3::ZERO;
-                            let yaw_only = dt_tf.rotation.to_euler(EulerRot::YXZ).0;
-                            dt_tf.rotation = Quat::from_rotation_y(yaw_only);
-                        } else {
-                            dt_tf.translation = endpos + n * 0.5;
-                            dropped.velocity.x *= 0.65;
-                            dropped.velocity.z *= 0.65;
-                            dropped.velocity.y = 0.0;
-                        }
+                        // Vanilla CS 1.6 CWeaponBox (`MOVETYPE_TOSS` + `backoff = 1.0`): stops dead on floor with zero bounce
+                        dt_tf.translation = endpos;
+                        dropped.velocity = Vec3::ZERO;
+                        let yaw_only = dt_tf.rotation.to_euler(EulerRot::YXZ).0;
+                        dt_tf.rotation = Quat::from_rotation_y(yaw_only);
                     } else {
                         dt_tf.translation = endpos + n * 0.5;
                         let vn = dropped.velocity.dot(n);
-                        dropped.velocity = (dropped.velocity - n * (1.4 * vn)) * 0.5;
+                        if vn < 0.0 {
+                            dropped.velocity -= n * vn;
+                        }
                     }
                 } else {
                     dt_tf.translation = new_pos;
@@ -1328,6 +1328,7 @@ pub fn weapon_drop_and_pickup_system(
                                 &mut images,
                                 &mut materials,
                                 &mut meshes,
+                                &mut bindposes,
                                 &mut vm_query,
                             );
                         }
@@ -2538,6 +2539,7 @@ pub struct CombatEvents<'w> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct CombatVfxAssets<'w> {
     pub meshes: ResMut<'w, Assets<Mesh>>,
+    pub bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
     pub materials: ResMut<'w, Assets<StandardMaterial>>,
     pub images: ResMut<'w, Assets<Image>>,
     pub decal_faces: Option<Res<'w, crate::sprite::LevelDecalSurfaceIndex>>,
@@ -2726,6 +2728,7 @@ fn emit_surface_impact_fx(
     hit_pos: Vec3,
     hit_normal: Vec3,
     material: Option<BreakableMaterial>,
+    rendermode: u32,
     attach_to: Option<(Entity, Vec3, Quat)>,
     model_index: usize,
     sprite_store: &mut SpriteStore,
@@ -2746,7 +2749,7 @@ fn emit_surface_impact_fx(
         }
     }
 
-    let (decal_kind, hit_snd, emit_sparks) = match material {
+    let (mut decal_kind, hit_snd, emit_sparks) = match material {
         Some(BreakableMaterial::Glass) => {
             let idx = ((time.elapsed_secs() * 100.0) as usize % 3) + 1;
             (
@@ -2766,7 +2769,7 @@ fn emit_surface_impact_fx(
         Some(BreakableMaterial::Wood) => {
             let idx = ((time.elapsed_secs() * 100.0) as usize % 3) + 1;
             (
-                ImpactDecalKind::BreakableGlass,
+                ImpactDecalKind::BulletShot,
                 format!("debris/wood{idx}.wav"),
                 false,
             )
@@ -2774,20 +2777,12 @@ fn emit_surface_impact_fx(
         Some(BreakableMaterial::Metal | BreakableMaterial::Computer) => {
             let idx = ((time.elapsed_secs() * 100.0) as usize % 3) + 1;
             (
-                ImpactDecalKind::BreakableGlass,
+                ImpactDecalKind::BulletShot,
                 format!("debris/metal{idx}.wav"),
                 true,
             )
         }
-        Some(_) => {
-            let ric_idx = ((time.elapsed_secs() * 100.0) as usize % 5) + 1;
-            (
-                ImpactDecalKind::BreakableGlass,
-                format!("weapons/ric{ric_idx}.wav"),
-                true,
-            )
-        }
-        None => {
+        Some(_) | None => {
             let ric_idx = ((time.elapsed_secs() * 100.0) as usize % 5) + 1;
             (
                 ImpactDecalKind::BulletShot,
@@ -2796,6 +2791,10 @@ fn emit_surface_impact_fx(
             )
         }
     };
+    // GoldSrc ev_cs16.cpp:225: non-normal rendermode brushes (e.g. de_nuke metal vent grate rendermode=4) use `{bproof1`
+    if rendermode != 0 && decal_kind != ImpactDecalKind::BreakableGlass {
+        decal_kind = ImpactDecalKind::UnbreakableGlass;
+    }
 
     if let Some(h) = audio.audio_bank.get_or_load_sound(
         &hit_snd,
@@ -2897,10 +2896,7 @@ fn swap_viewmodel_to_knife(
     };
 
     for (vm_ent, _, mut anim) in vm_query.iter_mut() {
-        for (child_ent, mesh_handle, _) in anim.mesh_entities.drain(..) {
-            vfx.meshes.remove(&mesh_handle);
-            commands.entity(child_ent).despawn_recursive();
-        }
+        anim.despawn_skinned_children(commands);
         anim.model_id = "models/v_knife.mdl".to_string();
         anim.idle_sequence_index = 0;
         let fps = model_data
@@ -2910,15 +2906,18 @@ fn swap_viewmodel_to_knife(
             .get(3)
             .map_or(30.0, |s| s.fps);
         anim.set_sequence(3, fps, false);
-        anim.mesh_entities = spawn_model_submesh_children(
+        let spawned = model_store.spawn_skinned_model_submesh_children(
             commands,
             vm_ent,
             &model_data,
+            "models/v_knife.mdl",
             3,
             true,
             Some(VIEWMODEL_RENDER_LAYER),
             &mut vfx.meshes,
+            &mut vfx.bindposes,
         );
+        anim.apply_spawned_skin(spawned);
     }
 }
 
@@ -3014,12 +3013,10 @@ fn deploy_viewmodel_sequence(
     images: &mut ResMut<Assets<Image>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
+    bindposes: &mut ResMut<Assets<SkinnedMeshInverseBindposes>>,
 ) {
     let def = get_weapon_def(weapon_id);
-    for (child_ent, mesh_handle, _) in anim.mesh_entities.drain(..) {
-        meshes.remove(&mesh_handle);
-        commands.entity(child_ent).despawn_recursive();
-    }
+    anim.despawn_skinned_children(commands);
     if let Some(model_data) = model_store.get_or_load(def.v_model, search_paths, images, materials)
     {
         anim.model_id = def.v_model.to_string();
@@ -3048,15 +3045,18 @@ fn deploy_viewmodel_sequence(
             .get(deploy_anim_idx)
             .map_or(30.0, |s| s.fps);
         anim.set_sequence(deploy_anim_idx, deploy_fps, false);
-        anim.mesh_entities = spawn_model_submesh_children(
+        let spawned = model_store.spawn_skinned_model_submesh_children(
             commands,
             vm_entity,
             &model_data,
+            def.v_model,
             deploy_anim_idx,
             true,
             Some(VIEWMODEL_RENDER_LAYER),
             meshes,
+            bindposes,
         );
+        anim.apply_spawned_skin(spawned);
     }
 }
 
@@ -3274,11 +3274,17 @@ fn fire_single_bullet_trace(
                 .map(|(e, _, gt)| (e, gt.translation(), gt.rotation()))
         });
 
-        let mut hit_breakable: Option<(Entity, f32, BreakableMaterial, u32)> = None;
+        let mut hit_breakable: Option<(Entity, f32, BreakableMaterial, u32, u32)> = None;
         if let Some(ref model_str) = hit_submodel_str {
             for (b_ent, b) in &queries.breakable {
                 if !b.is_broken && b.model == *model_str {
-                    hit_breakable = Some((b_ent, hit_wall_dist, b.material, b.explodemagnitude));
+                    hit_breakable = Some((
+                        b_ent,
+                        hit_wall_dist,
+                        b.material,
+                        b.explodemagnitude,
+                        b.rendermode,
+                    ));
                     break;
                 }
             }
@@ -3291,9 +3297,9 @@ fn fire_single_bullet_trace(
                 }
                 if let Some(t) =
                     ray_intersects_aabb(cur_src, bullet_dir, hit_wall_dist + 4.0, b.bmin, b.bmax)
-                    && hit_breakable.as_ref().is_none_or(|(_, d, _, _)| t < *d)
+                    && hit_breakable.as_ref().is_none_or(|(_, d, _, _, _)| t < *d)
                 {
-                    hit_breakable = Some((b_ent, t, b.material, b.explodemagnitude));
+                    hit_breakable = Some((b_ent, t, b.material, b.explodemagnitude, b.rendermode));
                 }
             }
         }
@@ -3308,9 +3314,10 @@ fn fire_single_bullet_trace(
                 for (b_ent, b) in &queries.breakable {
                     if !b.is_broken
                         && ((b.bmin + b.bmax) * 0.5).distance(ep) < 64.0
-                        && hit_breakable.as_ref().is_none_or(|(_, d, _, _)| t < *d)
+                        && hit_breakable.as_ref().is_none_or(|(_, d, _, _, _)| t < *d)
                     {
-                        hit_breakable = Some((b_ent, t, b.material, b.explodemagnitude));
+                        hit_breakable =
+                            Some((b_ent, t, b.material, b.explodemagnitude, b.rendermode));
                         break;
                     }
                 }
@@ -3329,7 +3336,7 @@ fn fire_single_bullet_trace(
             }
         }
 
-        if let Some((b_ent, b_t, mat, exp_mag)) = hit_breakable
+        if let Some((b_ent, b_t, mat, exp_mag, b_rendermode)) = hit_breakable
             && hit_hostage.as_ref().is_none_or(|(_, h_t)| b_t < *h_t)
         {
             let hit_pos = cur_src + bullet_dir * b_t;
@@ -3366,6 +3373,7 @@ fn fire_single_bullet_trace(
                         hit_pos,
                         impact_norm,
                         Some(mat),
+                        b_rendermode,
                         attach_to,
                         b_model_idx,
                         sprite_store,
@@ -3471,8 +3479,8 @@ fn fire_single_bullet_trace(
                 break;
             }
             let hit_pos = cur_src + bullet_dir * hit_wall_dist;
-            // GoldSrc ev_cs16.cpp: if (pe->rendermode != kRenderNormal) return "{bproof1";
-            let hit_mat = if hit_brush.is_some_and(|b| b.rendermode != 0) {
+            let hit_rendermode = hit_brush.map_or(0, |b| b.rendermode);
+            let hit_mat = if hit_rendermode != 0 {
                 Some(BreakableMaterial::UnbreakableGlass)
             } else {
                 None
@@ -3484,6 +3492,7 @@ fn fire_single_bullet_trace(
                 hit_pos,
                 hit_wall_normal,
                 hit_mat,
+                hit_rendermode,
                 attach_to,
                 hit_model_idx,
                 sprite_store,
@@ -3583,6 +3592,7 @@ pub fn weapon_fire_and_reload_system(
                         &mut vfx.images,
                         &mut vfx.materials,
                         &mut vfx.meshes,
+                        &mut vfx.bindposes,
                     );
                 }
             } else {
@@ -4838,6 +4848,7 @@ mod tests {
         app.init_resource::<StudioModelStore>();
         app.init_resource::<SpriteStore>();
         app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
         app.init_resource::<Assets<StandardMaterial>>();
         app.init_resource::<Assets<Image>>();
         app.init_resource::<crate::hud::text_channels::ConsoleOverlayState>();

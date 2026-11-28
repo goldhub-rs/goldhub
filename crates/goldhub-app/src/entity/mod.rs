@@ -38,7 +38,7 @@ impl SimpleRng {
 }
 
 use crate::audio::{GameSearchPaths, GoldSrcAudioBank};
-use crate::studio::store::{StudioModelStore, create_initial_bevy_mesh};
+use crate::studio::store::{StudioModelStore, create_sequence_frame0_mesh};
 use crate::studio::world_entity::{BspEntitiesLump, WorldStudioEntity};
 
 /// Material types for func_breakable and impact effects (matching GoldSrc `Materials` enum).
@@ -80,6 +80,7 @@ pub struct BreakableEntity {
     pub health: f32,
     pub max_health: f32,
     pub material: BreakableMaterial,
+    pub rendermode: u32,
     pub explodemagnitude: u32,
     pub model: String,
     pub target: String,
@@ -437,6 +438,7 @@ pub fn spawn_bsp_interactive_entities(
     mut sprite_store: ResMut<crate::sprite::SpriteStore>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut glow_materials: ResMut<Assets<crate::sprite::GlowMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some(ref entities_lump) = entities_res else {
@@ -457,6 +459,7 @@ pub fn spawn_bsp_interactive_entities(
         let mut health_str = "";
         let mut material_str = "";
         let mut rendermode_str = "";
+        let mut renderfx_str = "";
         let mut renderamt_str = "";
         let mut rendercolor_str = "";
         let mut scale_str = "";
@@ -491,6 +494,7 @@ pub fn spawn_bsp_interactive_entities(
                         "health" => health_str = parts[3],
                         "material" => material_str = parts[3],
                         "rendermode" => rendermode_str = parts[3],
+                        "renderfx" => renderfx_str = parts[3],
                         "renderamt" => renderamt_str = parts[3],
                         "rendercolor" => rendercolor_str = parts[3],
                         "scale" => scale_str = parts[3],
@@ -567,6 +571,7 @@ pub fn spawn_bsp_interactive_entities(
                 let health = health_str.parse::<f32>().unwrap_or(1.0).max(1.0);
                 let mat_id = material_str.parse::<u32>().unwrap_or(0);
                 let material = BreakableMaterial::from_u32(mat_id);
+                let rendermode = rendermode_str.parse::<u32>().unwrap_or(0);
                 let explodemagnitude = explodemagnitude_str.parse::<u32>().unwrap_or(0);
                 let spawnflags = spawnflags_str.parse::<u32>().unwrap_or(0);
                 let trigger_only = (spawnflags & 1) != 0;
@@ -586,6 +591,7 @@ pub fn spawn_bsp_interactive_entities(
                         health,
                         max_health: health,
                         material,
+                        rendermode,
                         explodemagnitude,
                         model: model_str.to_string(),
                         target: target.to_string(),
@@ -826,6 +832,7 @@ pub fn spawn_bsp_interactive_entities(
                 }
                 let amt = renderamt_str.parse::<u8>().unwrap_or(150);
                 let glow_scale = scale_str.parse::<f32>().unwrap_or(1.0);
+                let renderfx = renderfx_str.parse::<u32>().unwrap_or(0);
                 crate::sprite::spawn_env_glow_sprite(
                     &mut commands,
                     bevy_origin,
@@ -833,10 +840,12 @@ pub fn spawn_bsp_interactive_entities(
                     rgb,
                     amt,
                     glow_scale,
+                    renderfx,
                     &mut sprite_store,
                     &search_paths,
                     &mut images,
                     &mut materials,
+                    &mut glow_materials,
                     &mut meshes,
                 );
             }
@@ -1224,6 +1233,7 @@ pub fn handle_break_entity_events(
     mut commands: Commands,
     mut events: EventReader<BreakEntityEvent>,
     mut submodel_query: Query<(&BspSubmodelMesh, &mut Visibility)>,
+    breakable_query: Query<&BreakableEntity>,
     mut collision_res: Option<ResMut<crate::player::LevelCollisionResource>>,
     mut model_store: ResMut<StudioModelStore>,
     mut sprite_store: ResMut<crate::sprite::SpriteStore>,
@@ -1273,6 +1283,21 @@ pub fn handle_break_entity_events(
             BreakableMaterial::CeilingTile => "models/ceilinggibs.mdl",
             BreakableMaterial::Rocks => "models/rockgibs.mdl",
         };
+
+        // Compute GoldSrc R_BreakModel shard count from brush bounds: (w*h + h*d + w*d) / 432, max 100
+        let brush_size = breakable_query
+            .iter()
+            .find(|b| {
+                if ev.model.is_empty() {
+                    ((b.bmin + b.bmax) * 0.5).distance_squared(ev.origin) < 16.0
+                } else {
+                    b.model == ev.model
+                }
+            })
+            .map_or(Vec3::splat(32.0), |b| (b.bmax - b.bmin).max(Vec3::ONE));
+        let surface_area =
+            brush_size.x * brush_size.y + brush_size.y * brush_size.z + brush_size.z * brush_size.x;
+        let r_break_count = ((surface_area / 432.0).floor() as u32).clamp(1, 100);
 
         if ev.explodemagnitude > 0 {
             // Authentic GoldSrc Explosion (ExplosionCreate):
@@ -1335,7 +1360,7 @@ pub fn handle_break_entity_events(
                 &mut meshes,
             );
 
-            // 4. High-velocity bursting gibs (blast impulse 320 u/s)
+            // 4. High-velocity bursting gibs (R_BreakModel shard count + blast impulse)
             if ev.material == BreakableMaterial::Flesh {
                 crate::sprite::spawn_blood_sprite(
                     &mut commands,
@@ -1351,15 +1376,16 @@ pub fn handle_break_entity_events(
             let shooter = EnvShooterEntity {
                 targetname: String::new(),
                 shootmodel: gib_model.to_string(),
-                gibs: 12,
+                gibs: r_break_count,
                 variance: 14.0,
                 velocity: 320.0,
                 origin: ev.origin,
             };
 
-            spawn_gibs(
+            spawn_gibs_with_bounds(
                 &mut commands,
                 &shooter,
+                brush_size,
                 &mut model_store,
                 &search_paths,
                 &mut images,
@@ -1421,15 +1447,16 @@ pub fn handle_break_entity_events(
             let shooter = EnvShooterEntity {
                 targetname: String::new(),
                 shootmodel: gib_model.to_string(),
-                gibs: 5,
+                gibs: r_break_count,
                 variance: 6.0,
                 velocity: 120.0,
                 origin: ev.origin,
             };
 
-            spawn_gibs(
+            spawn_gibs_with_bounds(
                 &mut commands,
                 &shooter,
+                brush_size,
                 &mut model_store,
                 &search_paths,
                 &mut images,
@@ -1445,6 +1472,30 @@ pub fn handle_break_entity_events(
 fn spawn_gibs(
     commands: &mut Commands,
     shooter: &EnvShooterEntity,
+    model_store: &mut StudioModelStore,
+    search_paths: &GameSearchPaths,
+    images: &mut ResMut<Assets<Image>>,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    meshes: &mut ResMut<Assets<Mesh>>,
+) {
+    spawn_gibs_with_bounds(
+        commands,
+        shooter,
+        Vec3::splat(16.0),
+        model_store,
+        search_paths,
+        images,
+        materials,
+        meshes,
+    );
+}
+
+/// Spawns 3D gib shards scattered across `bounds_size` using GoldSrc `R_BreakModel` bodypart grouping.
+#[allow(clippy::too_many_arguments)]
+fn spawn_gibs_with_bounds(
+    commands: &mut Commands,
+    shooter: &EnvShooterEntity,
+    bounds_size: Vec3,
     model_store: &mut StudioModelStore,
     search_paths: &GameSearchPaths,
     images: &mut ResMut<Assets<Image>>,
@@ -1468,11 +1519,22 @@ fn spawn_gibs(
             model_data
                 .submeshes
                 .iter()
-                .map(|t| meshes.add(create_initial_bevy_mesh(t, false)))
+                .map(|t| meshes.add(create_sequence_frame0_mesh(&model_data, 0, t, false)))
                 .collect()
         })
         .clone();
 
+    // Group submesh indices by distinct (body_part_index, submodel_index) so multi-material shards
+    // (such as metalplategibs or computergibs comp6/comp7/comp12) spawn complete geometry.
+    let mut submodel_keys: Vec<(usize, usize)> = Vec::new();
+    for tpl in &model_data.submeshes {
+        let k = (tpl.body_part_index, tpl.submodel_index);
+        if !submodel_keys.contains(&k) {
+            submodel_keys.push(k);
+        }
+    }
+
+    let half_ext = bounds_size * 0.5;
     let is_metal = shooter.shootmodel.to_ascii_lowercase().contains("metal");
     for i in 0..shooter.gibs {
         // Compute randomized initial velocity with variance
@@ -1482,9 +1544,9 @@ fn spawn_gibs(
 
         let spawn_pos = shooter.origin
             + Vec3::new(
-                rng.range_f32(-6.0, 6.0),
-                rng.range_f32(0.0, 8.0),
-                rng.range_f32(-6.0, 6.0),
+                rng.range_f32(-half_ext.x, half_ext.x),
+                rng.range_f32(-half_ext.y, half_ext.y),
+                rng.range_f32(-half_ext.z, half_ext.z),
             );
 
         let gib_parent = commands
@@ -1497,32 +1559,32 @@ fn spawn_gibs(
                         rng.range_f32(-5.0, 5.0),
                     ),
                     lifetime: 0.0,
-                    max_lifetime: rng.range_f32(3.0, 5.0),
+                    max_lifetime: rng.range_f32(2.5, 3.5),
                     bounce_count: 0,
                     play_bounce_sound: i % 4 == 0,
                     is_metal,
                     on_ground: false,
                 },
-                Transform::from_translation(spawn_pos)
-                    .with_scale(Vec3::splat(rng.range_f32(0.85, 1.15))),
+                Transform::from_translation(spawn_pos).with_scale(Vec3::ONE),
                 Visibility::default(),
             ))
             .id();
 
-        // Authentic GoldSrc / Xash3D cl_tent.c: R_BreakModel selects ONE submodel (bodypart)
-        // rather than spawning all submodels simultaneously on top of each other!
-        if !model_data.submeshes.is_empty() && !mesh_handles.is_empty() {
-            let submesh_idx = (rng.next_u32() as usize) % model_data.submeshes.len();
-            let template = &model_data.submeshes[submesh_idx];
-            let mesh_handle = mesh_handles[submesh_idx].clone();
-            let child = commands
-                .spawn((
-                    Mesh3d(mesh_handle),
-                    MeshMaterial3d(template.material.clone()),
-                    Transform::IDENTITY,
-                ))
-                .id();
-            commands.entity(gib_parent).add_child(child);
+        if !submodel_keys.is_empty() && !mesh_handles.is_empty() {
+            let chosen_key = submodel_keys[(rng.next_u32() as usize) % submodel_keys.len()];
+            for (sub_idx, template) in model_data.submeshes.iter().enumerate() {
+                if (template.body_part_index, template.submodel_index) == chosen_key {
+                    let mesh_handle = mesh_handles[sub_idx].clone();
+                    let child = commands
+                        .spawn((
+                            Mesh3d(mesh_handle),
+                            MeshMaterial3d(template.material.clone()),
+                            Transform::IDENTITY,
+                        ))
+                        .id();
+                    commands.entity(gib_parent).add_child(child);
+                }
+            }
         }
     }
 

@@ -92,13 +92,27 @@ pub struct HudFontResources {
 }
 
 impl HudFontResources {
-    /// Blits an ASCII string into an RGBA bitmap using GoldSrc `FONT0` (`fonts.wad`).
+    /// Blits an ASCII string into an RGBA bitmap using GoldSrc `FONT0..2` (`fonts.wad`) selected by screen width.
     #[must_use]
-    pub fn render_qfont_ascii_rgba(&self, text: &str, rgb: [u8; 3]) -> Option<(Vec<u8>, u32, u32)> {
+    pub fn render_qfont_ascii_rgba_for_width(
+        &self,
+        text: &str,
+        rgb: [u8; 3],
+        screen_width: f32,
+    ) -> Option<(Vec<u8>, u32, u32)> {
         if !text.is_ascii() || text.is_empty() {
             return None;
         }
-        let qf = self.qfont0.as_ref()?;
+        let qf = if screen_width >= 1280.0 {
+            self.qfont2
+                .as_ref()
+                .or(self.qfont1.as_ref())
+                .or(self.qfont0.as_ref())
+        } else if screen_width > 640.0 {
+            self.qfont1.as_ref().or(self.qfont0.as_ref())
+        } else {
+            self.qfont0.as_ref()
+        }?;
         let h = qf.row_height.max(1);
         let sw = qf.sheet_width;
         let total_w: u32 = text
@@ -144,10 +158,21 @@ impl HudFontResources {
         }
         Some((out, total_w, h))
     }
+
+    /// Blits an ASCII string into an RGBA bitmap using GoldSrc `FONT0` (`fonts.wad`).
+    #[must_use]
+    pub fn render_qfont_ascii_rgba(&self, text: &str, rgb: [u8; 3]) -> Option<(Vec<u8>, u32, u32)> {
+        self.render_qfont_ascii_rgba_for_width(text, rgb, 640.0)
+    }
 }
 
-fn load_system_or_game_verdana(search_paths: &GameSearchPaths) -> Option<Vec<u8>> {
-    for rel in ["resource/fonts/verdana.ttf", "fonts/verdana.ttf"] {
+fn load_system_or_game_ui_font(search_paths: &GameSearchPaths) -> Option<Vec<u8>> {
+    for rel in [
+        "resource/fonts/tahoma.ttf",
+        "fonts/tahoma.ttf",
+        "resource/fonts/verdana.ttf",
+        "fonts/verdana.ttf",
+    ] {
         if let Some(p) = resolve_file_path(rel, search_paths)
             && let Ok(bytes) = fs::read(p)
         {
@@ -155,14 +180,17 @@ fn load_system_or_game_verdana(search_paths: &GameSearchPaths) -> Option<Vec<u8>
         }
     }
     if let Some(windir) = std::env::var_os("WINDIR") {
-        let p = PathBuf::from(windir).join("Fonts").join("verdana.ttf");
-        if p.exists()
-            && let Ok(bytes) = fs::read(p)
-        {
-            return Some(bytes);
+        for font_file in ["tahoma.ttf", "verdana.ttf"] {
+            let p = PathBuf::from(&windir).join("Fonts").join(font_file);
+            if p.exists()
+                && let Ok(bytes) = fs::read(p)
+            {
+                return Some(bytes);
+            }
         }
     }
     for unix_path in [
+        "/usr/share/fonts/truetype/msttcorefonts/Tahoma.ttf",
         "/usr/share/fonts/truetype/msttcorefonts/Verdana.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ] {
@@ -176,13 +204,13 @@ fn load_system_or_game_verdana(search_paths: &GameSearchPaths) -> Option<Vec<u8>
     None
 }
 
-/// Unpacks `fonts.wad` (`QFONT`) and `Verdana` UI font dynamically from `search_paths` and OS font paths.
+/// Unpacks `fonts.wad` (`QFONT`) and `Tahoma`/`Verdana` UI font dynamically from `search_paths` and OS font paths.
 #[must_use]
 pub fn load_hud_fonts(
     search_paths: &GameSearchPaths,
     fonts: &mut Assets<Font>,
 ) -> HudFontResources {
-    let ui_font = load_system_or_game_verdana(search_paths)
+    let ui_font = load_system_or_game_ui_font(search_paths)
         .and_then(|bytes| Font::try_from_bytes(bytes).ok())
         .map_or_else(Handle::default, |f| fonts.add(f));
 
@@ -265,6 +293,13 @@ impl Default for CsGameRulesState {
     }
 }
 
+/// CS 1.6 `hud_centerid` cvar controlling target StatusText placement (bottom-left vs below crosshair).
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct HudCenterId(pub bool);
+
+#[derive(Component)]
+pub struct HudStatusText;
+
 #[derive(Component)]
 pub struct HudTalkLine(pub usize);
 
@@ -298,12 +333,12 @@ pub struct HudBuyMenuText;
 /// Spawns `HUD_PRINTTALK`, `HUD_PRINTNOTIFY`, `developer 1`, and `~` `HUD_PRINTCONSOLE` overlay nodes.
 #[allow(clippy::too_many_lines)]
 pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
-    // 1. `HUD_PRINTTALK` bottom-left chat feed above Health bar
+    // 1. `HUD_PRINTTALK` bottom-left chat feed above Health bar (authentic GoldSrc saytext gold)
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            bottom: Val::Px(54.0),
-            left: Val::Px(24.0),
+            bottom: Val::Px(74.0),
+            left: Val::Px(10.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(2.0),
             ..default()
@@ -318,18 +353,18 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
                         font_size: 14.0,
                         ..default()
                     },
-                    TextColor(Color::srgba(1.0, 0.72, 0.22, 0.94)),
+                    TextColor(Color::srgba(1.0, 0.70, 0.0, 1.0)),
                     Visibility::Hidden,
                 ));
             }
         });
 
-    // 2. `HUD_PRINTNOTIFY` top-left notify lines (`QFONT` bitmap for pure ASCII, `Verdana` fallback for Cyrillic)
+    // 2. `HUD_PRINTNOTIFY` top-left (8, 2) developer notify lines (`QFONT` bitmap for ASCII, Tahoma fallback)
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(150.0),
-            left: Val::Px(12.0),
+            top: Val::Px(2.0),
+            left: Val::Px(8.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(2.0),
             ..default()
@@ -344,7 +379,7 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
                         font_size: 13.0,
                         ..default()
                     },
-                    TextColor(Color::srgba(1.0, 0.72, 0.0, 0.95)),
+                    TextColor(Color::srgba(0.94, 0.71, 0.09, 0.96)),
                     Visibility::Hidden,
                 ));
                 notify.spawn((
@@ -363,6 +398,25 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
                 ));
             }
         });
+
+    // 2b. `StatusText` target identification (`CHudStatusBar` / `hud_centerid` parity)
+    commands.spawn((
+        HudStatusText,
+        Text::new(""),
+        TextFont {
+            font: font.clone(),
+            font_size: 15.0,
+            ..default()
+        },
+        TextColor(Color::srgba(1.0, 0.72, 0.0, 0.95)),
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: Val::Px(132.0),
+            left: Val::Px(16.0),
+            ..default()
+        },
+        Visibility::Hidden,
+    ));
 
     // 3. Top-right `developer 1` debug HUD (`F8`)
     commands.spawn((
@@ -424,13 +478,13 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
     commands
         .spawn((
             HudConsoleRoot,
-            BackgroundColor(Color::srgba(0.08, 0.10, 0.11, 0.84)),
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.07, 0.88)),
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(0.0),
                 left: Val::Px(0.0),
                 width: Val::Percent(100.0),
-                height: Val::Percent(42.0),
+                height: Val::Percent(50.0),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::SpaceBetween,
                 padding: UiRect::all(Val::Px(12.0)),
@@ -448,7 +502,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                     font_size: 13.0,
                     ..default()
                 },
-                TextColor(Color::srgb(0.85, 0.88, 0.85)),
+                TextColor(Color::srgba(0.94, 0.71, 0.09, 1.0)),
             ));
             console.spawn((
                 HudConsoleInputText,
@@ -458,7 +512,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                     font_size: 14.0,
                     ..default()
                 },
-                TextColor(Color::srgb(1.0, 0.78, 0.15)),
+                TextColor(Color::srgba(0.94, 0.71, 0.09, 1.0)),
             ));
         });
 }
@@ -475,6 +529,8 @@ pub fn process_hud_print_events_system(
     loc: Res<CsLocalizationResource>,
     mut feed: ResMut<HudFeedState>,
     mut console: ResMut<ConsoleOverlayState>,
+    dev_mode: Option<Res<DeveloperMode>>,
+    windows: Query<&Window>,
     mut player_query: Query<&mut PlayerController>,
     mut images: ResMut<Assets<Image>>,
     font_res: Res<HudFontResources>,
@@ -494,6 +550,7 @@ pub fn process_hud_print_events_system(
     >,
 ) {
     let dt = time.delta_secs();
+    let win_w = windows.get_single().map_or(1024.0, Window::width);
     for ev in events.read() {
         let localized = loc.tr(&ev.text).to_string();
         match ev.channel {
@@ -515,7 +572,7 @@ pub fn process_hud_print_events_system(
                     feed.notify.pop_front();
                 }
                 feed.notify
-                    .push_back((localized.clone(), ev.duration.max(4.0)));
+                    .push_back((localized.clone(), ev.duration.max(3.0)));
                 push_console_line(&mut console, &localized);
             }
             HudPrintChannel::Console => {
@@ -542,8 +599,12 @@ pub fn process_hud_print_events_system(
         }
     }
 
+    // GoldSrc console.c:2218: Con_DrawNotify only displays when console drawer is closed & developer > 0
+    let show_notify = !console.open && dev_mode.as_ref().is_some_and(|d| d.0);
+
     for (slot, mut txt, mut vis) in &mut notify_text_q {
-        if let Some((msg, _)) = feed.notify.get(slot.0)
+        if show_notify
+            && let Some((msg, _)) = feed.notify.get(slot.0)
             && !msg.is_ascii()
         {
             (**txt).clone_from(msg);
@@ -554,7 +615,11 @@ pub fn process_hud_print_events_system(
     }
 
     for (mut slot, mut img_node, mut ui_node, mut vis) in &mut notify_bmp_q {
-        let current_msg = feed.notify.get(slot.slot).map(|(msg, _)| msg.as_str());
+        let current_msg = if show_notify {
+            feed.notify.get(slot.slot).map(|(msg, _)| msg.as_str())
+        } else {
+            None
+        };
         if current_msg.is_none() || !current_msg.is_some_and(str::is_ascii) {
             if slot.last_text.is_some() {
                 if img_node.image != Handle::default() {
@@ -579,7 +644,9 @@ pub fn process_hud_print_events_system(
             images.remove(&img_node.image);
         }
 
-        if let Some((rgba, w, h)) = font_res.render_qfont_ascii_rgba(msg, [255, 180, 45]) {
+        if let Some((rgba, w, h)) =
+            font_res.render_qfont_ascii_rgba_for_width(msg, [240, 180, 24], win_w)
+        {
             let img = Image::new(
                 Extent3d {
                     width: w,
@@ -626,6 +693,8 @@ pub fn update_console_and_dev_hud_system(
     mut dev_mode: ResMut<DeveloperMode>,
     mut console: ResMut<ConsoleOverlayState>,
     mut fast_switch: Option<ResMut<HudFastSwitch>>,
+    mut sprite_store: Option<ResMut<crate::sprite::SpriteStore>>,
+    mut center_id: Option<ResMut<HudCenterId>>,
     mut reset_events: EventWriter<RoundResetEvent>,
     mut print_events: EventWriter<HudPrintEvent>,
     mut rules_state: ResMut<CsGameRulesState>,
@@ -656,11 +725,15 @@ pub fn update_console_and_dev_hud_system(
 ) {
     if keyboard.just_pressed(KeyCode::F8) {
         dev_mode.0 = !dev_mode.0;
-        print_events.send(HudPrintEvent {
-            channel: HudPrintChannel::Notify,
-            text: format!("developer {}", u8::from(dev_mode.0)),
-            duration: 3.0,
-        });
+        let line = format!("developer {}", u8::from(dev_mode.0));
+        push_console_line(&mut console, &line);
+        if dev_mode.0 {
+            print_events.send(HudPrintEvent {
+                channel: HudPrintChannel::Notify,
+                text: line,
+                duration: 3.0,
+            });
+        }
     }
 
     if keyboard.just_pressed(KeyCode::Backquote) {
@@ -686,8 +759,11 @@ pub fn update_console_and_dev_hud_system(
                             &mut dev_mode,
                             &mut console,
                             fast_switch.as_deref_mut(),
+                            sprite_store.as_deref_mut(),
+                            center_id.as_deref_mut(),
                             &mut rules_state,
                             &mut reset_events,
+                            &mut print_events,
                             player_opt,
                             &loc,
                         );
@@ -767,6 +843,7 @@ const fn console_key_char(key: KeyCode) -> Option<char> {
     Some(match key {
         KeyCode::Space => ' ',
         KeyCode::Minus => '_',
+        KeyCode::Period => '.',
         KeyCode::Digit0 => '0',
         KeyCode::Digit1 => '1',
         KeyCode::Digit2 => '2',
@@ -813,8 +890,11 @@ fn execute_console_command(
     dev_mode: &mut DeveloperMode,
     console: &mut ConsoleOverlayState,
     fast_switch: Option<&mut HudFastSwitch>,
+    sprite_store: Option<&mut crate::sprite::SpriteStore>,
+    center_id: Option<&mut HudCenterId>,
     rules_state: &mut CsGameRulesState,
     reset_events: &mut EventWriter<RoundResetEvent>,
+    print_events: &mut EventWriter<HudPrintEvent>,
     mut player_opt: Option<(&mut PlayerController, Option<&mut PlayerWeaponInventory>)>,
     loc: &CsLocalizationResource,
 ) {
@@ -844,6 +924,41 @@ fn execute_console_command(
                     console,
                     &format!("\"hud_fastswitch\" is \"{}\"", u8::from(fs.0)),
                 );
+            }
+        }
+        "hud_centerid" => {
+            if let Some(cid) = center_id {
+                if let Some(v) = arg {
+                    cid.0 = v != "0";
+                }
+                push_console_line(
+                    console,
+                    &format!("\"hud_centerid\" is \"{}\"", u8::from(cid.0)),
+                );
+            }
+        }
+        "r_decal_corner_wrap" => {
+            if let Some(store) = sprite_store {
+                if let Some(v) = arg {
+                    store.corner_wrap_enabled = v != "0";
+                }
+                push_console_line(
+                    console,
+                    &format!(
+                        "\"r_decal_corner_wrap\" is \"{}\"",
+                        u8::from(store.corner_wrap_enabled)
+                    ),
+                );
+            }
+        }
+        "say" => {
+            let body = cmd.strip_prefix("say").unwrap_or("").trim();
+            if !body.is_empty() {
+                print_events.send(HudPrintEvent {
+                    channel: HudPrintChannel::Talk,
+                    text: format!("Player: {body}"),
+                    duration: 5.0,
+                });
             }
         }
         "sv_restart" | "sv_restartround" => {
@@ -1075,12 +1190,12 @@ pub fn update_cs_game_rules_system(
             duration: 5.0,
         });
         print_events.send(HudPrintEvent {
-            channel: HudPrintChannel::Notify,
+            channel: HudPrintChannel::Console,
             text: format!(
                 "{:?} (T:{} CT:{})",
                 outcome.reason, rules_state.rules.t_score, rules_state.rules.ct_score
             ),
-            duration: 5.0,
+            duration: 0.0,
         });
 
         if let (Some(paths), Some(ref mut bank), Some(ref mut sources)) =
@@ -1168,7 +1283,7 @@ pub fn update_buy_menu_system(
             if !player.in_buy_zone {
                 play_sound("common/wpn_denyselect.wav");
                 print_events.send(HudPrintEvent {
-                    channel: HudPrintChannel::Notify,
+                    channel: HudPrintChannel::Center,
                     text: loc.tr("#Cannot_Buy_This").to_string(),
                     duration: 3.0,
                 });
@@ -1177,7 +1292,7 @@ pub fn update_buy_menu_system(
                 let buy_sec = rules_state.rules.buy_time.round() as u32;
                 let msg = loc.tr("#Cant_buy").replace("%s1", &buy_sec.to_string());
                 print_events.send(HudPrintEvent {
-                    channel: HudPrintChannel::Notify,
+                    channel: HudPrintChannel::Center,
                     text: msg,
                     duration: 3.0,
                 });
@@ -1253,7 +1368,7 @@ pub fn update_buy_menu_system(
                             &rules_state.rules,
                             item,
                         ) {
-                            Ok((cost, _)) => {
+                            Ok((_cost, _)) => {
                                 let snd = match item {
                                     goldhub_game_cstrike::BuyItem::PrimaryAmmo
                                     | goldhub_game_cstrike::BuyItem::SecondaryAmmo => {
@@ -1289,11 +1404,6 @@ pub fn update_buy_menu_system(
                                         is_defuser: is_def,
                                     });
                                 }
-                                print_events.send(HudPrintEvent {
-                                    channel: HudPrintChannel::Notify,
-                                    text: format!("Bought for ${cost}"),
-                                    duration: 2.0,
-                                });
                                 match item {
                                     goldhub_game_cstrike::BuyItem::PrimaryAmmo
                                     | goldhub_game_cstrike::BuyItem::SecondaryAmmo => {}
@@ -1307,7 +1417,7 @@ pub fn update_buy_menu_system(
                                 let buy_sec = rules_state.rules.buy_time.round() as u32;
                                 let msg = loc.tr(loc_key).replace("%s1", &buy_sec.to_string());
                                 print_events.send(HudPrintEvent {
-                                    channel: HudPrintChannel::Notify,
+                                    channel: HudPrintChannel::Center,
                                     text: msg,
                                     duration: 3.0,
                                 });
@@ -1341,6 +1451,94 @@ pub fn update_buy_menu_system(
             }
         } else if !txt.is_empty() {
             txt.clear();
+        }
+    }
+}
+
+/// Updates CS 1.6 `StatusText` target identification (`Hostage: Health %`) with `hud_centerid` positioning.
+#[allow(clippy::type_complexity)]
+pub fn update_hud_target_status_system(
+    center_id: Res<HudCenterId>,
+    camera_q: Query<&GlobalTransform, (With<Camera3d>, With<PlayerController>)>,
+    hostage_q: Query<(
+        &crate::studio::HostageEntity,
+        &crate::studio::world_entity::EntityCollisionBounds,
+        &GlobalTransform,
+    )>,
+    mut status_q: Query<
+        (&mut Text, &mut TextColor, &mut Node, &mut Visibility),
+        With<HudStatusText>,
+    >,
+) {
+    let Ok(cam_tf) = camera_q.get_single() else {
+        return;
+    };
+    let origin = cam_tf.translation();
+    let dir = cam_tf.forward().as_vec3();
+
+    let mut hit_hp: Option<f32> = None;
+    let mut best_t = 1024.0f32;
+    for (hostage, bounds, h_tf) in &hostage_q {
+        if hostage.is_dead || hostage.health <= 0.0 {
+            continue;
+        }
+        let pos = h_tf.translation();
+        let bmin = pos + bounds.mins;
+        let bmax = pos + bounds.maxs;
+        let mut tmin = 0.0f32;
+        let mut tmax = best_t;
+        let mut hit = true;
+        for axis in 0..3 {
+            let (o, d, mn, mx) = match axis {
+                0 => (origin.x, dir.x, bmin.x, bmax.x),
+                1 => (origin.y, dir.y, bmin.y, bmax.y),
+                _ => (origin.z, dir.z, bmin.z, bmax.z),
+            };
+            if d.abs() < 1e-6 {
+                if o < mn || o > mx {
+                    hit = false;
+                    break;
+                }
+            } else {
+                let inv = 1.0 / d;
+                let mut t1 = (mn - o) * inv;
+                let mut t2 = (mx - o) * inv;
+                if t1 > t2 {
+                    std::mem::swap(&mut t1, &mut t2);
+                }
+                tmin = tmin.max(t1);
+                tmax = tmax.min(t2);
+                if tmin > tmax {
+                    hit = false;
+                    break;
+                }
+            }
+        }
+        if hit && tmin < best_t {
+            best_t = tmin;
+            hit_hp = Some(hostage.health);
+        }
+    }
+
+    for (mut txt, mut color, mut node, mut vis) in &mut status_q {
+        if let Some(hp) = hit_hp {
+            let msg = format!("Hostage: Health {:.0}%", hp.round().max(1.0));
+            if **txt != msg {
+                **txt = msg;
+            }
+            color.0 = Color::srgba(1.0, 0.72, 0.0, 0.95);
+            if center_id.0 {
+                node.top = Val::Percent(56.0);
+                node.bottom = Val::Auto;
+                node.left = Val::Percent(44.0);
+            } else {
+                node.top = Val::Auto;
+                node.bottom = Val::Px(132.0);
+                node.left = Val::Px(16.0);
+            }
+            *vis = Visibility::Inherited;
+        } else if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
         }
     }
 }
@@ -1434,5 +1632,42 @@ mod tests {
         );
         let reset_count = app.world().resource::<Events<RoundResetEvent>>().len();
         assert_eq!(reset_count, 1);
+    }
+
+    #[test]
+    fn test_round_end_routes_to_center_not_notify() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<BombMapParams>();
+        app.insert_resource(ScenarioMapData {
+            has_bomb_target: true,
+            has_bomb_zone: true,
+            ..Default::default()
+        });
+        app.init_resource::<CsGameRulesState>();
+        app.init_resource::<GameSearchPaths>();
+        app.init_resource::<GoldSrcAudioBank>();
+        app.init_resource::<Assets<AudioSource>>();
+        app.add_event::<HudPrintEvent>();
+        app.add_event::<RoundResetEvent>();
+        app.add_systems(Update, update_cs_game_rules_system);
+
+        app.world_mut().spawn(PlayerController {
+            team: CsTeam::CounterTerrorist,
+            money: 800,
+            ..Default::default()
+        });
+        app.update();
+
+        app.world_mut()
+            .resource_mut::<ScenarioMapData>()
+            .bomb_defused = true;
+        app.update();
+
+        let events = app.world().resource::<Events<HudPrintEvent>>();
+        let mut reader = events.get_cursor();
+        let emitted: Vec<HudPrintEvent> = reader.read(events).cloned().collect();
+        assert!(emitted.iter().any(|e| e.channel == HudPrintChannel::Center));
+        assert!(!emitted.iter().any(|e| e.channel == HudPrintChannel::Notify));
     }
 }

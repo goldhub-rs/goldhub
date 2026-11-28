@@ -2,10 +2,9 @@
 //! and GoldSrc upper/lower body (`gaitsequence`) skeletal bone splitting.
 
 use bevy::prelude::*;
-use bevy::render::mesh::VertexAttributeValues;
 use goldhub_formats::ir::{BoneData, SequenceData};
 
-use super::store::StudioModelStore;
+use super::store::{SpawnedSkinnedModel, StudioModelStore};
 
 /// Snapshot of the last skeletal pose committed to GPU vertex buffers.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,15 +36,19 @@ pub struct StudioAnimatedModel {
     pub gait_sequence_index: Option<usize>,
     pub gait_frame_progress: f32,
     pub gait_fps: f32,
-    /// List of (child_entity, mesh_asset_handle, submesh_index)
-    pub mesh_entities: Vec<(Entity, Handle<Mesh>, usize)>,
+    /// List of `(child_entity, submesh_index)` for bodygroup visibility control.
+    pub mesh_entities: Vec<(Entity, usize)>,
+    /// Axis-conversion parent node holding bone joint entities for GPU `SkinnedMesh`.
+    pub skin_root: Option<Entity>,
+    /// Joint entities indexed 1:1 with `model.rig.bones`.
+    pub joint_entities: Vec<Entity>,
     /// Interpolated bone transforms evaluated during the current frame.
     pub current_bone_transforms: Vec<Mat4>,
     /// Previous sequence pose snapshot used for `0.2s` `StudioSlerpBones` cross-fade.
     pub prev_bone_transforms: Vec<Mat4>,
     /// Remaining duration (`0.0..=0.2s`) of cross-sequence bone SLERP blend.
     pub blend_timer: f32,
-    /// Last pose state committed to GPU meshes (`None` before first skin pass).
+    /// Last pose state committed to GPU joint transforms (`None` before first skin pass).
     pub last_skinned_pose: Option<SkinnedPoseKey>,
 }
 
@@ -71,11 +74,34 @@ impl StudioAnimatedModel {
             gait_frame_progress: 0.0,
             gait_fps: 30.0,
             mesh_entities: Vec::new(),
+            skin_root: None,
+            joint_entities: Vec::new(),
             current_bone_transforms: Vec::new(),
             prev_bone_transforms: Vec::new(),
             blend_timer: 0.0,
             last_skinned_pose: None,
         }
+    }
+
+    /// Assigns freshly spawned GPU-skinned submesh and joint entity handles.
+    pub fn apply_spawned_skin(&mut self, spawned: SpawnedSkinnedModel) {
+        self.mesh_entities = spawned.mesh_entities;
+        self.skin_root = spawned.skin_root;
+        self.joint_entities = spawned.joint_entities;
+        self.last_skinned_pose = None;
+    }
+
+    /// Despawns current submesh and bone joint entities when swapping models.
+    /// Underlying `Handle<Mesh>` assets remain shared and cached inside `StudioModelStore`.
+    pub fn despawn_skinned_children(&mut self, commands: &mut Commands) {
+        for (child_ent, _) in self.mesh_entities.drain(..) {
+            commands.entity(child_ent).despawn_recursive();
+        }
+        if let Some(root) = self.skin_root.take() {
+            commands.entity(root).despawn_recursive();
+        }
+        self.joint_entities.clear();
+        self.last_skinned_pose = None;
     }
 
     fn snapshot_blend_transition(&mut self) {
@@ -296,7 +322,7 @@ fn apply_crossfade_slerp(prev: &[Mat4], cur: &mut [Mat4], alpha: f32) {
     }
 }
 
-/// Evaluates skeletal bone poses at sub-frame precision and skins vertex attributes in-place.
+/// Evaluates skeletal bone poses at sub-frame precision and updates GPU skinning joint transforms.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn studio_animation_system(
     mut commands: Commands,
@@ -310,7 +336,7 @@ pub fn studio_animation_system(
         Option<&Visibility>,
         Option<&InheritedVisibility>,
     )>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    mut joint_transforms: Query<&mut Transform>,
 ) {
     let dt = time.delta_secs();
     if dt <= 0.0 {
@@ -457,50 +483,11 @@ pub fn studio_animation_system(
             blending: anim.blending,
         });
 
-        // 4. Deform each submesh's vertices and normals in-place
-        let is_vm = anim.is_viewmodel;
-        for &(_, ref mesh_handle, submesh_idx) in &anim.mesh_entities {
-            let Some(template) = model_data.submeshes.get(submesh_idx) else {
-                continue;
-            };
-            let Some(mesh) = meshes.get_mut(mesh_handle) else {
-                continue;
-            };
-
-            let Some(VertexAttributeValues::Float32x3(pos_vec)) =
-                mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-            else {
-                continue;
-            };
-
-            for (v, out_p) in template.rest_vertices.iter().zip(pos_vec.iter_mut()) {
-                let bone_idx = v.bone_index as usize;
-                if bone_idx < interp_bones.len() {
-                    let bm = &interp_bones[bone_idx];
-                    let p = bm.transform_point3(Vec3::from(v.position));
-                    if is_vm {
-                        *out_p = [-p.y, p.z, -p.x];
-                    } else {
-                        *out_p = [p.x, p.z, -p.y];
-                    }
-                }
-            }
-
-            if let Some(VertexAttributeValues::Float32x3(norm_vec)) =
-                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
-            {
-                for (v, out_n) in template.rest_vertices.iter().zip(norm_vec.iter_mut()) {
-                    let bone_idx = v.bone_index as usize;
-                    if bone_idx < interp_bones.len() {
-                        let bm = &interp_bones[bone_idx];
-                        let n = bm.transform_vector3(Vec3::from(v.normal));
-                        if is_vm {
-                            *out_n = [-n.y, n.z, -n.x];
-                        } else {
-                            *out_n = [n.x, n.z, -n.y];
-                        }
-                    }
-                }
+        // 4. Commit evaluated bone matrices to GPU `SkinnedMesh` joint entities (zero mesh buffer churn)
+        for (&joint_entity, bm) in anim.joint_entities.iter().zip(interp_bones.iter()) {
+            if let Ok(mut tf) = joint_transforms.get_mut(joint_entity) {
+                let (_, rot, trans) = bm.to_scale_rotation_translation();
+                *tf = Transform::from_rotation(rot).with_translation(trans);
             }
         }
     }

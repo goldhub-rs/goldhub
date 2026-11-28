@@ -1161,6 +1161,7 @@ fn spawn_player_character_model_system(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
     if !player_model_query.is_empty() {
         return;
@@ -1191,17 +1192,19 @@ fn spawn_player_character_model_system(
         ))
         .id();
 
-    let mesh_children = crate::studio::store::spawn_model_submesh_children(
+    let spawned = model_store.spawn_skinned_model_submesh_children(
         &mut commands,
         parent,
         &model_data,
+        model_path,
         1,
         false,
         Some(2),
         &mut meshes,
+        &mut bindposes,
     );
 
-    anim_component.mesh_entities = mesh_children;
+    anim_component.apply_spawned_skin(spawned);
     commands.entity(parent).insert(anim_component);
     tracing::info!(
         model_path,
@@ -1214,7 +1217,9 @@ fn spawn_player_character_model_system(
 pub struct PlayerThirdPersonWeapon {
     pub current_weapon_id: Option<crate::combat::WeaponId>,
     pub model_id: String,
-    pub mesh_entities: Vec<(Entity, Handle<Mesh>, usize)>,
+    pub mesh_entities: Vec<(Entity, usize)>,
+    pub skin_root: Option<Entity>,
+    pub joint_entities: Vec<Entity>,
 }
 
 fn resolve_player_upper_body_sequence(
@@ -1311,6 +1316,7 @@ fn update_player_character_model_system(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>,
     mut model_query: Query<
         (
             Entity,
@@ -1339,21 +1345,20 @@ fn update_player_character_model_system(
         && let Some(model_data) =
             model_store.get_or_load(desired_model, paths, &mut images, &mut materials)
     {
-        for &(child, ref mesh_handle, _) in &anim.mesh_entities {
-            meshes.remove(mesh_handle);
-            commands.entity(child).despawn_recursive();
-        }
-        let mesh_children = crate::studio::store::spawn_model_submesh_children(
+        anim.despawn_skinned_children(&mut commands);
+        let spawned = model_store.spawn_skinned_model_submesh_children(
             &mut commands,
             parent_entity,
             &model_data,
+            desired_model,
             1,
             false,
             Some(2),
             &mut meshes,
+            &mut bindposes,
         );
         anim.model_id.clone_from(&desired_norm);
-        anim.mesh_entities = mesh_children;
+        anim.apply_spawned_skin(spawned);
         anim.current_bone_transforms.clear();
         anim.prev_bone_transforms.clear();
         anim.blend_timer = 0.0;
@@ -1456,7 +1461,7 @@ fn update_player_character_model_system(
     };
     if let Some(model_data) = model_store.models.get(&desired_norm) {
         let active_sub = usize::from(show_backpack);
-        for &(child, _, submesh_idx) in &anim.mesh_entities {
+        for &(child, submesh_idx) in &anim.mesh_entities {
             if let Some(tpl) = model_data.submeshes.get(submesh_idx)
                 && tpl.body_part_name.eq_ignore_ascii_case("backpack")
                 && let Ok(mut vis) = submesh_vis_query.get_mut(child)
@@ -1501,6 +1506,8 @@ fn update_third_person_weapon_system(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    mut joint_transforms: Query<&mut Transform>,
 ) {
     let Ok(active_weapon) = player_query.get_single() else {
         return;
@@ -1530,38 +1537,39 @@ fn update_third_person_weapon_system(
 
     // 2. Check if weapon model needs switching
     if weapon_data.current_weapon_id != Some(current_id) {
-        for &(child, ref mesh_handle, _) in &weapon_data.mesh_entities {
-            meshes.remove(mesh_handle);
+        for (child, _) in weapon_data.mesh_entities.drain(..) {
             commands.entity(child).despawn_recursive();
         }
-        weapon_data.mesh_entities.clear();
+        if let Some(root) = weapon_data.skin_root.take() {
+            commands.entity(root).despawn_recursive();
+        }
+        weapon_data.joint_entities.clear();
         weapon_data.current_weapon_id = Some(current_id);
         weapon_data.model_id = def.p_model.to_string();
 
         if let Some(model_data) =
             model_store.get_or_load(def.p_model, paths, &mut images, &mut materials)
         {
-            weapon_data.mesh_entities = crate::studio::store::spawn_model_submesh_children(
+            let spawned = model_store.spawn_skinned_model_submesh_children(
                 &mut commands,
                 parent_entity,
                 &model_data,
+                def.p_model,
                 0,
                 false,
                 Some(2),
                 &mut meshes,
+                &mut bindposes,
             );
+            weapon_data.mesh_entities = spawned.mesh_entities;
+            weapon_data.skin_root = spawned.skin_root;
+            weapon_data.joint_entities = spawned.joint_entities;
         }
     }
 
     // 3. Update visibility and bone-name attachment against active player model (terror.mdl / urban.mdl)
     let is_tp = *perspective == CameraPerspective::ThirdPerson;
-    let player_model_norm = player_anim.model_id.replace('\\', "/").to_lowercase();
-    let player_bones = model_store
-        .models
-        .get(&player_model_norm)
-        .map(|m| &m.model.rig.bones);
-
-    for &(child, ref mesh_handle, submesh_idx) in &weapon_data.mesh_entities {
+    for &(child, _) in &weapon_data.mesh_entities {
         if let Ok(mut vis) = visibility_query.get_mut(child) {
             let target_vis = if is_tp {
                 Visibility::Inherited
@@ -1572,73 +1580,57 @@ fn update_third_person_weapon_system(
                 *vis = target_vis;
             }
         }
+    }
 
-        if !is_tp {
-            continue;
+    if !is_tp {
+        return;
+    }
+
+    let player_model_norm = player_anim.model_id.replace('\\', "/").to_lowercase();
+    let player_bones = model_store
+        .models
+        .get(&player_model_norm)
+        .map(|m| &m.model.rig.bones);
+
+    let normalized_id = def.p_model.replace('\\', "/").to_lowercase();
+    let Some(p_model_data) = model_store.models.get(&normalized_id) else {
+        return;
+    };
+
+    let char_bones = &player_anim.current_bone_transforms;
+    if char_bones.is_empty() {
+        return;
+    }
+
+    let p_bones = &p_model_data.model.rig.bones;
+    let mut merged_matrices = Vec::with_capacity(p_bones.len());
+    for b in p_bones {
+        let matched_mat = player_bones.and_then(|pb_list| {
+            pb_list
+                .iter()
+                .position(|pb| pb.name.eq_ignore_ascii_case(&b.name))
+                .and_then(|idx| char_bones.get(idx).copied())
+        });
+
+        if let Some(m) = matched_mat {
+            merged_matrices.push(m);
+        } else if b.parent_index >= 0 && (b.parent_index as usize) < merged_matrices.len() {
+            let parent_m = merged_matrices[b.parent_index as usize];
+            let local_m = Mat4::from_cols_array(&b.local_matrix);
+            merged_matrices.push(parent_m * local_m);
+        } else {
+            merged_matrices.push(Mat4::from_cols_array(&b.local_matrix));
         }
+    }
 
-        let normalized_id = def.p_model.replace('\\', "/").to_lowercase();
-        let Some(p_model_data) = model_store.models.get(&normalized_id) else {
-            continue;
-        };
-
-        let char_bones = &player_anim.current_bone_transforms;
-        if char_bones.is_empty() {
-            continue;
-        }
-
-        let p_bones = &p_model_data.model.rig.bones;
-        let mut merged_matrices = Vec::with_capacity(p_bones.len());
-        for b in p_bones {
-            let matched_mat = player_bones.and_then(|pb_list| {
-                pb_list
-                    .iter()
-                    .position(|pb| pb.name.eq_ignore_ascii_case(&b.name))
-                    .and_then(|idx| char_bones.get(idx).copied())
-            });
-
-            if let Some(m) = matched_mat {
-                merged_matrices.push(m);
-            } else if b.parent_index >= 0 && (b.parent_index as usize) < merged_matrices.len() {
-                let parent_m = merged_matrices[b.parent_index as usize];
-                let local_m = Mat4::from_cols_array(&b.local_matrix);
-                merged_matrices.push(parent_m * local_m);
-            } else {
-                merged_matrices.push(Mat4::from_cols_array(&b.local_matrix));
-            }
-        }
-
-        let Some(template) = p_model_data.submeshes.get(submesh_idx) else {
-            continue;
-        };
-        let Some(mesh) = meshes.get_mut(mesh_handle) else {
-            continue;
-        };
-        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(pos_vec)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-        else {
-            continue;
-        };
-
-        for (v, out_p) in template.rest_vertices.iter().zip(pos_vec.iter_mut()) {
-            let bone_idx = v.bone_index as usize;
-            if bone_idx < merged_matrices.len() {
-                let bm = &merged_matrices[bone_idx];
-                let p = bm.transform_point3(Vec3::from(v.position));
-                *out_p = [p.x, p.z, -p.y];
-            }
-        }
-        if let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(norm_vec)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
-        {
-            for (v, out_n) in template.rest_vertices.iter().zip(norm_vec.iter_mut()) {
-                let bone_idx = v.bone_index as usize;
-                if bone_idx < merged_matrices.len() {
-                    let bm = &merged_matrices[bone_idx];
-                    let n = bm.transform_vector3(Vec3::from(v.normal));
-                    *out_n = [n.x, n.z, -n.y];
-                }
-            }
+    for (&joint_ent, bm) in weapon_data
+        .joint_entities
+        .iter()
+        .zip(merged_matrices.iter())
+    {
+        if let Ok(mut tf) = joint_transforms.get_mut(joint_ent) {
+            let (_, rot, trans) = bm.to_scale_rotation_translation();
+            *tf = Transform::from_rotation(rot).with_translation(trans);
         }
     }
 }

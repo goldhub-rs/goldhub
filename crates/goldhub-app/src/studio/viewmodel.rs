@@ -41,6 +41,7 @@ impl Default for ViewModelWeapon {
 pub struct HasViewModel;
 
 /// Spawns the default first-person weapon (v_knife.mdl) attached as a child to the player camera.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_viewmodel_system(
     mut commands: Commands,
     mut model_store: ResMut<StudioModelStore>,
@@ -56,6 +57,7 @@ pub fn spawn_viewmodel_system(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
     for cam_entity in &camera_query {
         const KNIFE_PATH: &str = "models/v_knife.mdl";
@@ -85,16 +87,19 @@ pub fn spawn_viewmodel_system(
             ))
             .id();
 
-        // Spawn child entities for each submesh posed at frame 0 (+ NoFrustumCulling prevents near-plane cull on knife)
-        anim_component.mesh_entities = crate::studio::store::spawn_model_submesh_children(
+        // Spawn GPU-skinned submesh entities + joint hierarchy at frame 0 (+ NoFrustumCulling prevents near-plane cull on knife)
+        let spawned = model_store.spawn_skinned_model_submesh_children(
             &mut commands,
             vm_root,
             &model_data,
+            KNIFE_PATH,
             0,
             true,
             Some(VIEWMODEL_RENDER_LAYER),
             &mut meshes,
+            &mut bindposes,
         );
+        anim_component.apply_spawned_skin(spawned);
         commands.entity(vm_root).insert(anim_component);
         commands.entity(cam_entity).add_child(vm_root);
 

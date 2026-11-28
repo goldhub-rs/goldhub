@@ -62,6 +62,7 @@ impl Plugin for HudPlugin {
         app.init_resource::<text_channels::ConsoleOverlayState>();
         app.init_resource::<text_channels::HudFeedState>();
         app.init_resource::<text_channels::CsGameRulesState>();
+        app.init_resource::<text_channels::HudCenterId>();
         app.init_resource::<crate::combat::BuyMenuState>();
         app.init_resource::<HudHistoryResource>();
         app.add_event::<text_channels::HudPrintEvent>();
@@ -77,6 +78,7 @@ impl Plugin for HudPlugin {
                     .after(text_channels::update_cs_game_rules_system),
                 text_channels::update_console_and_dev_hud_system,
                 text_channels::update_buy_menu_system,
+                text_channels::update_hud_target_status_system,
                 update_hud_health_armor_system,
                 update_hud_ammo_system,
                 update_hud_flashlight_system,
@@ -1569,7 +1571,7 @@ fn setup_cs_hud(
                 });
         });
 
-    // 10. Centered transient `HUD_PRINTCENTER` status message (top 33%, crisp localized `Verdana`)
+    // 10. Centered transient `HUD_PRINTCENTER` status message (top 33%, authentic CS 1.6 white centered string)
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -1585,10 +1587,11 @@ fn setup_cs_hud(
                 Text::new(""),
                 TextFont {
                     font: ui_font,
-                    font_size: 20.0,
+                    font_size: 16.0,
                     ..default()
                 },
-                TextColor(Color::srgb(0.24, 0.91, 0.24)),
+                TextLayout::new_with_justify(JustifyText::Center),
+                TextColor(Color::WHITE),
                 Visibility::Hidden,
             ));
         });

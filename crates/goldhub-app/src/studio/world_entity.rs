@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use goldhub_physics::WorldTrace;
 
 use super::animation::StudioAnimatedModel;
-use super::store::{StudioModelStore, spawn_model_submesh_children};
+use super::store::StudioModelStore;
 use crate::audio::{GameSearchPaths, GoldSrcAudioBank};
 use crate::player::LevelCollisionResource;
 
@@ -71,6 +71,7 @@ pub fn spawn_map_studio_entities(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
     let mut spawned_any = false;
 
@@ -188,6 +189,7 @@ pub fn spawn_map_studio_entities(
                 &mut images,
                 &mut materials,
                 &mut meshes,
+                &mut bindposes,
                 target_model,
                 bevy_pos,
                 bevy_rot,
@@ -212,6 +214,7 @@ pub fn spawn_map_studio_entities(
             &mut images,
             &mut materials,
             &mut meshes,
+            &mut bindposes,
             "models/scientist.mdl",
             Vec3::new(120.0, 36.0, -80.0),
             Quat::from_rotation_y(-45.0_f32.to_radians()),
@@ -227,6 +230,7 @@ pub fn spawn_map_studio_entities(
             &mut images,
             &mut materials,
             &mut meshes,
+            &mut bindposes,
             "models/chick.mdl",
             Vec3::new(60.0, 36.0, -100.0),
             Quat::from_rotation_y(30.0_f32.to_radians()),
@@ -246,6 +250,7 @@ pub fn spawn_studio_entity(
     images: &mut ResMut<Assets<Image>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
+    bindposes: &mut ResMut<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>,
     model_path: &str,
     position: Vec3,
     rotation: Quat,
@@ -325,16 +330,19 @@ pub fn spawn_studio_entity(
         ))
         .id();
 
-    // Spawn child entities for each submesh via shared helper (Layer 2 receives model lights)
-    anim_component.mesh_entities = spawn_model_submesh_children(
+    // Spawn GPU-skinned child entities via shared helper (Layer 2 receives model lights)
+    let spawned = model_store.spawn_skinned_model_submesh_children(
         commands,
         parent_entity,
         &model_data,
+        model_path,
         initial_seq,
         false,
         Some(2),
         meshes,
+        bindposes,
     );
+    anim_component.apply_spawned_skin(spawned);
     commands.entity(parent_entity).insert(anim_component);
 
     let is_hostage = classname == "hostage_entity" || classname == "monster_scientist";
