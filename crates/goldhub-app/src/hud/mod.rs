@@ -1489,7 +1489,7 @@ fn setup_cs_hud(
                             },
                         ));
                     });
-                // CS 1.6: Flashlight light beam cone anchored flush against the casing lens (`x + 28px`)
+                // CS 1.6: Flashlight light beam cone anchored flush against the casing lens (`x + 30px`)
                 parent.spawn((
                     HudFlashlightBeam,
                     MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
@@ -1498,7 +1498,7 @@ fn setup_cs_hud(
                     ))),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(28.0),
+                        left: Val::Px(30.0),
                         top: Val::Px(0.0),
                         display: Display::None,
                         width: Val::Px(16.0),

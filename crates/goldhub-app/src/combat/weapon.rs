@@ -1142,15 +1142,6 @@ pub fn weapon_drop_and_pickup_system(
                 ))
                 .id();
 
-            if state.id == WeaponId::C4 {
-                pickup_events.send(crate::hud::ItemPickupEvent {
-                    weapon_id: Some(WeaponId::C4),
-                    ammo_caliber: None,
-                    is_defuser: false,
-                    is_kevlar: false,
-                });
-            }
-
             if let Some(md) =
                 model_store.get_or_load(w_mdl, &audio.search_paths, &mut images, &mut materials)
             {
