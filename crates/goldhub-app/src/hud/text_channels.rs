@@ -1071,15 +1071,13 @@ fn spawn_tutor_overlay(commands: &mut Commands, engine_font: Handle<Font>) {
     commands
         .spawn((
             HudTutorRoot,
-            BackgroundColor(Color::srgba(0.05, 0.16, 0.06, 0.85)),
-            BorderColor(Color::srgba(0.25, 0.78, 0.30, 0.90)),
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(64.0),
-                right: Val::Px(12.0),
-                max_width: Val::Px(280.0),
-                padding: UiRect::all(Val::Px(10.0)),
-                border: UiRect::all(Val::Px(1.0)),
+                bottom: Val::Percent(18.0),
+                left: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
                 ..default()
             },
             GlobalZIndex(65),
@@ -1094,7 +1092,8 @@ fn spawn_tutor_overlay(commands: &mut Commands, engine_font: Handle<Font>) {
                     font_size: 11.5,
                     font_smoothing: bevy::text::FontSmoothing::None,
                 },
-                TextColor(Color::srgb(0.55, 1.0, 0.55)),
+                TextLayout::new_with_justify(JustifyText::Center),
+                TextColor(Color::srgba(0.35, 0.95, 0.35, 0.85)),
             ));
         });
 }

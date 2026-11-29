@@ -1847,7 +1847,7 @@ fn setup_cs_hud(
                                             Node {
                                                 position_type: PositionType::Absolute,
                                                 left: Val::Px(10.0),
-                                                top: Val::Px(0.0),
+                                                top: Val::Px(4.0),
                                                 width: Val::Px(20.0),
                                                 height: Val::Px(4.0),
                                                 ..default()

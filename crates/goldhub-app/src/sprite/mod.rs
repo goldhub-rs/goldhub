@@ -1560,7 +1560,7 @@ fn spawn_clipped_decal_on_index(
         let plane_delta = signed_dist.abs();
         let is_coplanar = ndot > 0.7;
         if is_coplanar {
-            if plane_delta > 1.5 {
+            if plane_delta > 4.5 {
                 continue;
             }
         } else if !sprite_store.corner_wrap_enabled
