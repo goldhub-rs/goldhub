@@ -179,6 +179,7 @@ pub struct ItemPickupEvent {
 
 #[derive(Debug, Clone)]
 pub struct PickupHistoryEntry {
+    pub weapon_id: Option<WeaponId>,
     pub image: Handle<Image>,
     pub size: Vec2,
     pub lifetime: f32,
@@ -1488,7 +1489,7 @@ fn setup_cs_hud(
                             },
                         ));
                     });
-                // CS 1.6: Flashlight light beam cone anchored strictly to right of casing (`x + 32px`)
+                // CS 1.6: Flashlight light beam cone anchored flush against the casing lens (`x + 28px`)
                 parent.spawn((
                     HudFlashlightBeam,
                     MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
@@ -1497,7 +1498,7 @@ fn setup_cs_hud(
                     ))),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(32.0),
+                        left: Val::Px(28.0),
                         top: Val::Px(0.0),
                         display: Display::None,
                         width: Val::Px(16.0),
@@ -3310,6 +3311,7 @@ pub fn update_hud_pickup_history_system(
     mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     mut pickup_events: EventReader<ItemPickupEvent>,
     mut history: ResMut<HudHistoryResource>,
+    inv_query: Query<&PlayerWeaponInventory>,
     mut slot_query: Query<(
         &HudPickupSlot,
         &MaterialNode<HudAdditiveMaterial>,
@@ -3325,17 +3327,21 @@ pub fn update_hud_pickup_history_system(
         history.entries.retain(|e| e.lifetime < 5.0);
     }
 
+    let has_c4 = inv_query
+        .get_single()
+        .is_ok_and(|inv| inv.slot5.id == Some(WeaponId::C4));
+
     if let Some(ref atlas) = atlas_opt {
         for ev in pickup_events.read() {
             let entry_opt = if let Some(wid) = ev.weapon_id {
-                if wid == WeaponId::C4 {
-                    Some((atlas.c4_icon.clone(), Vec2::new(32.0, 32.0)))
-                } else {
-                    atlas
-                        .weapon_cards
-                        .get(&wid)
-                        .map(|c| (c.normal.clone(), Vec2::new(c.width as f32, c.height as f32)))
-                }
+                atlas
+                    .weapon_cards
+                    .get(&wid)
+                    .map(|c| (c.normal.clone(), Vec2::new(c.width as f32, c.height as f32)))
+                    .or_else(|| {
+                        (wid == WeaponId::C4)
+                            .then(|| (atlas.c4_icon.clone(), Vec2::new(32.0, 32.0)))
+                    })
             } else if let Some(cal) = ev.ammo_caliber {
                 atlas.ammo_icons.get(&cal).map(|img| {
                     let size = cal.hud7_rect().map_or(Vec2::splat(24.0), |(_, _, w, h)| {
@@ -3352,9 +3358,22 @@ pub fn update_hud_pickup_history_system(
             };
 
             if let Some((img, size)) = entry_opt {
+                // Dropping C4 turns existing C4 history entry red instead of adding a duplicate,
+                // while picking up C4 always appends a new entry and restores existing ones to amber.
+                if ev.weapon_id == Some(WeaponId::C4)
+                    && !has_c4
+                    && let Some(existing) = history
+                        .entries
+                        .iter_mut()
+                        .find(|e| e.weapon_id == Some(WeaponId::C4))
+                {
+                    existing.lifetime = 0.0;
+                    continue;
+                }
                 history.entries.insert(
                     0,
                     PickupHistoryEntry {
+                        weapon_id: ev.weapon_id,
                         image: img,
                         size,
                         lifetime: 0.0,
@@ -3373,13 +3392,18 @@ pub fn update_hud_pickup_history_system(
     for (slot, mat_node, mut node, mut vis) in &mut slot_query {
         if let Some(entry) = history.entries.get(slot.0) {
             let fade = ((5.0 - entry.lifetime) * 80.0 / 255.0).clamp(0.0, 1.0);
+            let base_col = if entry.weapon_id == Some(WeaponId::C4) && !has_c4 {
+                CS_HUD_RED
+            } else {
+                CS_HUD_AMBER
+            };
             node.width = Val::Px(entry.size.x);
             node.height = Val::Px(entry.size.y);
             set_additive_mat(
                 mats,
                 &mat_node.0,
                 Some(&entry.image),
-                Some(CS_HUD_AMBER.with_alpha(0.85 * fade)),
+                Some(base_col.with_alpha(0.85 * fade)),
                 None,
             );
             *vis = Visibility::Inherited;

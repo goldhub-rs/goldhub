@@ -445,11 +445,8 @@ fn player_flashlight_system(
                         FlashlightDecalMarker,
                         Mesh3d(quad),
                         MeshMaterial3d(decal_mat),
-                        Transform::from_translation(
-                            cam_gt.translation() + cam_gt.forward().as_vec3() * 128.0,
-                        )
-                        .with_scale(Vec3::splat(80.0)),
-                        Visibility::Inherited,
+                        Transform::default().with_scale(Vec3::ZERO),
+                        Visibility::Hidden,
                         bevy::render::view::RenderLayers::from_layers(&[0, 2]),
                     ))
                     .id();

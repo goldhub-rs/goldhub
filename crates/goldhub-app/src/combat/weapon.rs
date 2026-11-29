@@ -1120,6 +1120,14 @@ pub fn weapon_drop_and_pickup_system(
             let drop_vel = fwd_1_3 * 400.0;
 
             let w_mdl = world_model_for_weapon(state.id);
+            if state.id == WeaponId::C4 {
+                pickup_events.send(crate::hud::ItemPickupEvent {
+                    weapon_id: Some(WeaponId::C4),
+                    ammo_caliber: None,
+                    is_defuser: false,
+                    is_kevlar: false,
+                });
+            }
             let parent = commands
                 .spawn((
                     DroppedWeapon {
@@ -1133,6 +1141,15 @@ pub fn weapon_drop_and_pickup_system(
                     Visibility::Inherited,
                 ))
                 .id();
+
+            if state.id == WeaponId::C4 {
+                pickup_events.send(crate::hud::ItemPickupEvent {
+                    weapon_id: Some(WeaponId::C4),
+                    ammo_caliber: None,
+                    is_defuser: false,
+                    is_kevlar: false,
+                });
+            }
 
             if let Some(md) =
                 model_store.get_or_load(w_mdl, &audio.search_paths, &mut images, &mut materials)
@@ -4114,6 +4131,8 @@ pub fn weapon_fire_and_reload_system(
 
                 // Consume 1 grenade charge; keep item when reserve > 0 (e.g., 2nd Flashbang), else promote/retire
                 state.reserve = (state.reserve - 1).max(0);
+                state.clip = state.reserve;
+                state.clip = state.reserve;
                 if let Ok(mut inv) = queries.inventory.get_single_mut() {
                     if !inv.bucket_weapons[3].is_empty() {
                         let idx = inv.bucket_cursor[3].min(inv.bucket_weapons[3].len() - 1);
