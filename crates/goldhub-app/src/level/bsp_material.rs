@@ -6,8 +6,8 @@ use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::mesh::MeshVertexBufferLayoutRef;
 use bevy::render::render_resource::{
-    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, ColorWrites, Extent3d,
-    Face, RenderPipelineDescriptor, Shader, ShaderRef, ShaderType, SpecializedMeshPipelineError,
+    AsBindGroup, Extent3d, Face, RenderPipelineDescriptor, Shader, ShaderRef, ShaderType,
+    SpecializedMeshPipelineError, TextureDimension, TextureFormat,
 };
 
 pub const GOLDSRC_BSP_SHADER_HANDLE: Handle<Shader> =
@@ -15,10 +15,10 @@ pub const GOLDSRC_BSP_SHADER_HANDLE: Handle<Shader> =
 pub const GOLDSRC_SKY_SHADER_HANDLE: Handle<Shader> =
     Handle::weak_from_u128(0x0090_1d52_cb59_0003_dead_beef_0003);
 
-/// Depth-writing GoldSrc `sky` brush occluder material sampling the 6-sided skybox cubemap.
+/// Depth-writing GoldSrc `sky` brush occluder material sampling the 6-sided skybox texture array.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct GoldSrcSkyMaterial {
-    #[texture(0, dimension = "cube")]
+    #[texture(0, dimension = "2d_array")]
     #[sampler(1)]
     pub sky_cubemap: Handle<Image>,
 }
@@ -26,22 +26,6 @@ pub struct GoldSrcSkyMaterial {
 impl Material for GoldSrcSkyMaterial {
     fn fragment_shader() -> ShaderRef {
         GOLDSRC_SKY_SHADER_HANDLE.into()
-    }
-
-    fn specialize(
-        _pipeline: &MaterialPipeline<Self>,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        // Depth-only occluder: writes to depth buffer so interior rooms behind `sky` brushes
-        // are occluded, while leaving color untouched so the seamless 6-sided skybox shows through.
-        if let Some(fragment) = descriptor.fragment.as_mut() {
-            for target in fragment.targets.iter_mut().flatten() {
-                target.write_mask = ColorWrites::empty();
-            }
-        }
-        Ok(())
     }
 }
 
