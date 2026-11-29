@@ -215,6 +215,7 @@ impl Plugin for HudPlugin {
         app.init_resource::<text_channels::HudFeedState>();
         app.init_resource::<text_channels::CsGameRulesState>();
         app.init_resource::<text_channels::HudCenterId>();
+        app.init_resource::<text_channels::TutorState>();
         app.init_resource::<text_channels::ClientHudMessagePool>();
         app.init_resource::<crate::combat::BuyMenuState>();
         app.init_resource::<HudHistoryResource>();
@@ -239,6 +240,7 @@ impl Plugin for HudPlugin {
                 text_channels::update_console_and_dev_hud_system,
                 text_channels::update_buy_menu_system,
                 text_channels::update_hud_target_status_system,
+                text_channels::update_hud_tutor_system,
                 update_hud_health_armor_system,
                 update_hud_ammo_system,
                 update_hud_flashlight_system,

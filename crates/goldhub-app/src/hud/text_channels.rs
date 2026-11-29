@@ -385,6 +385,34 @@ impl Default for CsGameRulesState {
     }
 }
 
+/// `tutor_enable` cvar & active CS 1.6 `CHudTutor` green hint popup state.
+#[derive(Resource, Debug)]
+pub struct TutorState {
+    pub enabled: bool,
+    pub timer: f32,
+    pub message: String,
+    pub seen_bomb_hint: bool,
+    pub spot_cooldown: f32,
+}
+
+impl Default for TutorState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timer: 0.0,
+            message: String::new(),
+            seen_bomb_hint: false,
+            spot_cooldown: 0.0,
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct HudTutorRoot;
+
+#[derive(Component)]
+pub struct HudTutorText;
+
 /// CS 1.6 `hud_centerid` cvar controlling target StatusText placement (bottom-left vs below crosshair).
 #[derive(Resource, Debug, Clone, Copy, Default)]
 pub struct HudCenterId(pub bool);
@@ -1003,6 +1031,7 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font_res: &HudFontResou
 
     // 4. `~` Half-screen `HUD_PRINTCONSOLE` drawer (`Lucida Console` monospace)
     spawn_console_drawer(commands, console_font);
+    spawn_tutor_overlay(commands, engine_font.clone());
 
     // 5. CS 1.6 Buy Menu
     commands
@@ -1034,6 +1063,38 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font_res: &HudFontResou
                     font_smoothing: bevy::text::FontSmoothing::None,
                 },
                 TextColor(Color::srgba(1.0, 0.70, 0.18, 0.96)),
+            ));
+        });
+}
+
+fn spawn_tutor_overlay(commands: &mut Commands, engine_font: Handle<Font>) {
+    commands
+        .spawn((
+            HudTutorRoot,
+            BackgroundColor(Color::srgba(0.05, 0.16, 0.06, 0.85)),
+            BorderColor(Color::srgba(0.25, 0.78, 0.30, 0.90)),
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(64.0),
+                right: Val::Px(12.0),
+                max_width: Val::Px(280.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            GlobalZIndex(65),
+            Visibility::Hidden,
+        ))
+        .with_children(|tutor| {
+            tutor.spawn((
+                HudTutorText,
+                Text::new(""),
+                TextFont {
+                    font: engine_font,
+                    font_size: 11.5,
+                    font_smoothing: bevy::text::FontSmoothing::None,
+                },
+                TextColor(Color::srgb(0.55, 1.0, 0.55)),
             ));
         });
 }
@@ -2327,7 +2388,63 @@ pub fn update_buy_menu_system(
     }
 }
 
-/// Updates CS 1.6 `StatusText` target identification (`Hostage: Health %`) with `hud_centerid` positioning and 1px dropshadow.
+/// Updates CS 1.6 `CHudTutor` (`tutor_enable`) green hint popups (bomb carrier, spotted friend/enemy).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_hud_tutor_system(
+    time: Res<Time>,
+    mut tutor: ResMut<TutorState>,
+    player_query: Query<&PlayerController>,
+    inv_query: Query<&crate::combat::weapon::PlayerWeaponInventory>,
+    mut root_q: Query<&mut Visibility, (With<HudTutorRoot>, Without<HudTutorText>)>,
+    mut text_q: Query<&mut Text, (With<HudTutorText>, Without<HudTutorRoot>)>,
+) {
+    let dt = time.delta_secs();
+    if dt > 0.0 {
+        tutor.timer = (tutor.timer - dt).max(0.0);
+        tutor.spot_cooldown = (tutor.spot_cooldown - dt).max(0.0);
+    }
+    if !tutor.enabled {
+        tutor.timer = 0.0;
+    }
+
+    if tutor.enabled
+        && let Ok(player) = player_query.get_single()
+    {
+        let has_c4 = inv_query
+            .get_single()
+            .is_ok_and(|inv| inv.slot5.id == Some(crate::combat::weapon::WeaponId::C4));
+        if has_c4 && !tutor.seen_bomb_hint && player.health > 0.0 {
+            tutor.seen_bomb_hint = true;
+            tutor.message =
+                "You have the bomb!\nFind the target zone or drop the bomb for another Terrorist."
+                    .to_string();
+            tutor.timer = 5.0;
+        } else if !has_c4 {
+            tutor.seen_bomb_hint = false;
+        }
+    }
+
+    let show = tutor.enabled && tutor.timer > 0.0 && !tutor.message.is_empty();
+    for mut vis in &mut root_q {
+        let target = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != target {
+            *vis = target;
+        }
+    }
+    if show {
+        for mut txt in &mut text_q {
+            if **txt != tutor.message {
+                (**txt).clone_from(&tutor.message);
+            }
+        }
+    }
+}
+
+/// Updates CS 1.6 `StatusText` target identification (`Hostage: Health %`, `Friend`/`Enemy`) with `hud_centerid` positioning and 1px dropshadow.
 fn ray_aabb_hit_distance(
     origin: Vec3,
     dir: Vec3,
