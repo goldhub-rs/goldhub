@@ -1746,6 +1746,11 @@ fn execute_console_command(
 
     match head {
         "clear" => console.lines.clear(),
+        "kill" => {
+            if let Some((ref mut p, _)) = player_opt {
+                p.health = 0.0;
+            }
+        }
         "developer" => {
             if let Some(v) = rest_val {
                 dev_mode.0 = v != "0";

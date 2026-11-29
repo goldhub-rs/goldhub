@@ -2204,7 +2204,24 @@ fn setup_cs_hud(
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[derive(Default)]
+struct HudHealthArmorFadeState {
+    prev_hp: Option<usize>,
+    hp_fade: f32,
+    prev_armor: Option<usize>,
+    armor_fade: f32,
+}
+
+fn hud_color_with_fade(base: Color, fade: f32) -> Color {
+    let base_alpha = base.alpha();
+    let alpha = (base_alpha + fade.clamp(0.0, 1.0) * (1.0 - base_alpha)).clamp(0.0, 1.0);
+    base.with_alpha(alpha)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_hud_health_armor_system(
+    time_opt: Option<Res<Time>>,
+    mut fade_state: Local<HudHealthArmorFadeState>,
     atlas_opt: Option<Res<HudAtlas>>,
     mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     player_query: Query<&PlayerController>,
@@ -2274,12 +2291,20 @@ fn update_hud_health_armor_system(
         return;
     };
 
+    let dt = time_opt.as_ref().map_or(0.0, |t| t.delta_secs());
     let hp = (player.health.round() as usize).min(999);
-    let hp_color = if player.health <= 25.0 {
+    if fade_state.prev_hp.is_some_and(|prev| prev != hp) {
+        fade_state.hp_fade = 1.0;
+    }
+    fade_state.prev_hp = Some(hp);
+    fade_state.hp_fade = (fade_state.hp_fade - dt / 1.5).max(0.0);
+
+    let base_hp_color = if player.health <= 25.0 {
         CS_HUD_RED
     } else {
         CS_HUD_AMBER
     };
+    let hp_color = hud_color_with_fade(base_hp_color, fade_state.hp_fade);
     for mat_node in &hp_cross_query {
         set_additive_mat(mats, &mat_node.0, None, Some(hp_color), None);
     }
@@ -2300,6 +2325,13 @@ fn update_hud_health_armor_system(
     }
 
     let armor = (player.armor.round() as usize).min(999);
+    if fade_state.prev_armor.is_some_and(|prev| prev != armor) {
+        fade_state.armor_fade = 1.0;
+    }
+    fade_state.prev_armor = Some(armor);
+    fade_state.armor_fade = (fade_state.armor_fade - dt / 1.5).max(0.0);
+    let armor_color = hud_color_with_fade(CS_HUD_AMBER, fade_state.armor_fade);
+
     let empty_tex = if player.has_helmet {
         &atlas.suithelmet_empty
     } else {
@@ -2311,7 +2343,7 @@ fn update_hud_health_armor_system(
         &atlas.suit_full
     };
     for mat_node in &armor_empty_q {
-        set_additive_mat(mats, &mat_node.0, Some(empty_tex), Some(CS_HUD_AMBER), None);
+        set_additive_mat(mats, &mat_node.0, Some(empty_tex), Some(armor_color), None);
     }
     let filled_px = ((24.0 * (armor.min(100) as f32)) / 100.0).round();
     let crop_top = (24.0 - filled_px).clamp(0.0, 24.0);
@@ -2322,7 +2354,7 @@ fn update_hud_health_armor_system(
                 mats,
                 &mat_node.0,
                 Some(full_tex),
-                Some(CS_HUD_AMBER),
+                Some(armor_color),
                 Some(Vec4::new(0.0, crop_top / 24.0, 1.0, 1.0)),
             );
             *vis = Visibility::Inherited;
@@ -2336,7 +2368,7 @@ fn update_hud_health_armor_system(
             mats,
             &mat_node.0,
             Some(&atlas.digits[d]),
-            Some(CS_HUD_AMBER),
+            Some(armor_color),
             None,
         );
         *vis = if show {
@@ -3747,14 +3779,14 @@ mod tests {
         app.update();
 
         let mats = app.world().resource::<Assets<HudAdditiveMaterial>>();
+        let expected_red = LinearRgba::from(CS_HUD_RED);
+        let cross_c = mats.get(&cross_mat).unwrap().uniform.color;
         assert_eq!(
-            mats.get(&cross_mat).unwrap().uniform.color,
-            LinearRgba::from(CS_HUD_RED)
+            (cross_c.red, cross_c.green, cross_c.blue),
+            (expected_red.red, expected_red.green, expected_red.blue)
         );
-        assert_eq!(
-            mats.get(&digit_mat).unwrap().uniform.color,
-            LinearRgba::from(CS_HUD_RED)
-        );
+        assert!(cross_c.alpha >= expected_red.alpha);
+        assert_eq!(mats.get(&digit_mat).unwrap().uniform.color, cross_c);
     }
 
     #[test]

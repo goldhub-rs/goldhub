@@ -198,6 +198,47 @@ fn load_radar_spr_mask(path_rel: &str, search_paths: &GameSearchPaths) -> Option
     ))
 }
 
+/// Synthesizes an opaque 128x128 dark-green radar dial fallback when `sprites/radaropaque640.spr`
+/// is not present on disk, so `cl_radartype 1` always switches to an opaque radar.
+fn build_opaque_radar_dial_image() -> Image {
+    let size = RADAR_SIZE_PX as usize;
+    let center = RADAR_RADIUS_PX - 0.5;
+    let mut rgba = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 - center;
+            let dy = y as f32 - center;
+            let dist = dx.hypot(dy);
+            let idx = (y * size + x) * 4;
+            if dist <= RADAR_RADIUS_PX - 0.5 {
+                let is_ring = dist >= RADAR_RADIUS_PX - 2.0;
+                if is_ring {
+                    rgba[idx] = 220;
+                    rgba[idx + 1] = 255;
+                    rgba[idx + 2] = 220;
+                    rgba[idx + 3] = 255;
+                } else {
+                    rgba[idx] = 180;
+                    rgba[idx + 1] = 220;
+                    rgba[idx + 2] = 180;
+                    rgba[idx + 3] = 235;
+                }
+            }
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: size as u32,
+            height: size as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    )
+}
+
 /// Loads `sprites/radar640.spr` as a white-RGB alpha mask for `SPR_DrawAdditive(25, 75, 25)`,
 /// falling back cleanly to a synthesized 128x128 GoldSrc dial if the sprite file is missing.
 fn build_radar_dial_image(search_paths: &GameSearchPaths) -> Image {
@@ -247,8 +288,9 @@ fn setup_classic_radar_system(
     mut additive_mats: ResMut<Assets<super::HudAdditiveMaterial>>,
 ) {
     let dial_texture = images.add(build_radar_dial_image(&search_paths));
-    let opaque_texture =
-        load_radar_spr_mask("sprites/radaropaque640.spr", &search_paths).map(|img| images.add(img));
+    let opaque_img = load_radar_spr_mask("sprites/radaropaque640.spr", &search_paths)
+        .unwrap_or_else(build_opaque_radar_dial_image);
+    let opaque_texture = Some(images.add(opaque_img));
 
     // Exact 4x4 centered dot (`DrawRadarDot`, radar.cpp:638-640)
     let dot_mask = [
