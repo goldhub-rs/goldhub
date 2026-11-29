@@ -1165,6 +1165,10 @@ pub fn weapon_drop_and_pickup_system(
                     .insert((Mesh3d(mesh_h), MeshMaterial3d(mat_h)));
             }
 
+            if cur_slot == 5 {
+                player.set_center_message("#Game_dropped_bomb", 3.0);
+            }
+
             // Remove dropped weapon from current bucket and fall back to next item or remaining slot
             let b_idx = (cur_slot - 1) as usize;
             if !inv.bucket_weapons[b_idx].is_empty() {
@@ -2898,8 +2902,11 @@ fn emit_surface_impact_fx(
             )
         }
     };
-    // GoldSrc ev_cs16.cpp:225: non-normal rendermode brushes (e.g. de_nuke metal vent grate rendermode=4) use `{bproof1`
-    if rendermode != 0 && decal_kind != ImpactDecalKind::BreakableGlass {
+    // GoldSrc ev_cs16.cpp:225: non-normal rendermode brushes (e.g. de_nuke metal vent grate rendermode=4) use `{bproof1`,
+    // whereas breakable glass uses standard bullet holes `{shot1..5` (like glass doors) in CS 1.6.
+    if decal_kind == ImpactDecalKind::BreakableGlass {
+        decal_kind = ImpactDecalKind::BulletShot;
+    } else if rendermode != 0 {
         decal_kind = ImpactDecalKind::UnbreakableGlass;
     }
 

@@ -1131,13 +1131,13 @@ fn setup_cs_hud(
                 }
             });
 
-        // 2. Bottom-Left: Armor Row (`left: 100px`, Suit + Helmet drain gauge + 3 digits)
+        // 2. Bottom-Left: Armor Row (`left: 120px`, Suit + Helmet drain gauge + 3 digits)
         commands
             .spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     bottom: Val::Px(12.0),
-                    left: Val::Px(100.0),
+                    left: Val::Px(120.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     column_gap: Val::Px(2.0),
@@ -1319,14 +1319,14 @@ fn setup_cs_hud(
                     });
             });
 
-        // 4. Bottom-Right (`right: 0`): Ammo Row (`[3-digit Clip | Reserve] [24x24 Caliber]` or `[Count] [24x24 Grenade/C4]`)
+        // 4. Bottom-Right (`right: 8px`): Ammo Row (`[3-digit Clip | Reserve] [24x24 Caliber]` or `[Count] [24x24 Grenade/C4]`)
         commands
             .spawn((
                 HudAmmoRoot,
                 Node {
                     position_type: PositionType::Absolute,
                     bottom: Val::Px(12.0),
-                    right: Val::Px(0.0),
+                    right: Val::Px(8.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     column_gap: Val::Px(2.0),
@@ -2474,16 +2474,17 @@ fn update_hud_timer_system(
 
     let c4_opt = planted_c4.iter().next();
     let is_round_end = rules_state.rules.state == goldhub_game_cstrike::RoundState::RoundEnd;
+    let is_c4_planted = !is_round_end && c4_opt.is_some();
     let secs = if is_round_end {
         // CS 1.6 CHudTimer holds at 0:00 after round ends rather than counting down round_restart_delay
         0.0
-    } else if let Some(c4) = c4_opt {
-        c4.timer.max(0.0)
     } else {
         rules_state.rules.round_timer.max(0.0)
     };
-    let is_c4_planted = !is_round_end && c4_opt.is_some();
-    let color = if is_c4_planted && secs <= 20.0 {
+    // CS 1.6 CHudTimer hides when C4 is planted and blinks red when round timer <= 20s
+    let color = if is_c4_planted {
+        Color::NONE
+    } else if !is_round_end && secs <= 20.0 {
         let blink_period = (secs / 40.0 + 0.1).max(0.05);
         if ((time.elapsed_secs() / blink_period) as u32).is_multiple_of(2) {
             CS_HUD_RED
@@ -2510,10 +2511,10 @@ fn update_hud_timer_system(
     }
     for (digit, mat_node, mut vis, mut node) in &mut digits_q {
         let (d, show) = match digit.0 {
-            0 => (m_tens, m_tens > 0),
-            1 => (m_units, true),
-            2 => (s_tens, true),
-            _ => (s_units, true),
+            0 => (m_tens, !is_c4_planted && m_tens > 0),
+            1 => (m_units, !is_c4_planted),
+            2 => (s_tens, !is_c4_planted),
+            _ => (s_units, !is_c4_planted),
         };
         if digit.0 == 0 {
             node.display = if show { Display::Flex } else { Display::None };

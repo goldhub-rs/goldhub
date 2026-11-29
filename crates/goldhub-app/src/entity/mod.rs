@@ -1565,7 +1565,7 @@ fn spawn_gibs_with_bounds(
                     is_metal,
                     on_ground: false,
                 },
-                Transform::from_translation(spawn_pos).with_scale(Vec3::ONE),
+                Transform::from_translation(spawn_pos).with_scale(Vec3::splat(0.5)),
                 Visibility::default(),
             ))
             .id();
