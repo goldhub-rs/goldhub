@@ -6,6 +6,7 @@
 pub mod audio;
 pub mod camera;
 pub mod combat;
+pub mod cvar;
 pub mod entity;
 pub mod hud;
 pub mod level;
@@ -71,6 +72,7 @@ pub fn build_goldhub_app() -> App {
     );
 
     app.add_plugins((
+        cvar::CvarPlugin,
         WindowControlPlugin,
         SpectatorCameraPlugin,
         PlayerPlugin,
@@ -139,6 +141,7 @@ mod tests {
             .init_resource::<player::CameraPerspective>()
             .init_resource::<LevelCollisionResource>()
             .add_plugins((
+                cvar::CvarPlugin,
                 PlayerPlugin,
                 StudioModelPlugin,
                 EntityRuntimePlugin,

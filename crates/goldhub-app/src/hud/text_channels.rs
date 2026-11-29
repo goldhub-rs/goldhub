@@ -14,7 +14,7 @@ use goldhub_game_cstrike::{
 };
 
 use crate::audio::{GameSearchPaths, GoldSrcAudioBank};
-use crate::combat::weapon::{ActiveWeaponState, HudFastSwitch, PlantedC4, PlayerWeaponInventory};
+use crate::combat::weapon::{ActiveWeaponState, PlantedC4, PlayerWeaponInventory};
 use crate::entity::{BombMapParams, RoundResetEvent, ScenarioMapData};
 use crate::player::PlayerController;
 use crate::sprite::resolve_file_path;
@@ -1525,9 +1525,8 @@ pub fn update_console_and_dev_hud_system(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut dev_mode: ResMut<DeveloperMode>,
     mut console: ResMut<ConsoleOverlayState>,
-    mut fast_switch: Option<ResMut<HudFastSwitch>>,
-    mut sprite_store: Option<ResMut<crate::sprite::SpriteStore>>,
-    mut center_id: Option<ResMut<HudCenterId>>,
+    mut cvars_opt: Option<ResMut<crate::cvar::CvarRegistry>>,
+    search_paths: Option<Res<GameSearchPaths>>,
     mut reset_events: EventWriter<RoundResetEvent>,
     mut print_events: EventWriter<HudPrintEvent>,
     mut hud_msg_events: EventWriter<ClientHudMessageEvent>,
@@ -1559,7 +1558,11 @@ pub fn update_console_and_dev_hud_system(
 ) {
     if keyboard.just_pressed(KeyCode::F8) {
         dev_mode.0 = !dev_mode.0;
-        let line = format!("developer {}", u8::from(dev_mode.0));
+        let v_str = if dev_mode.0 { "1" } else { "0" };
+        if let Some(ref mut cvars) = cvars_opt {
+            cvars.set("developer", v_str);
+        }
+        let line = format!("developer {v_str}");
         push_console_line(&mut console, &line);
         if dev_mode.0 {
             print_events.send(HudPrintEvent {
@@ -1592,9 +1595,8 @@ pub fn update_console_and_dev_hud_system(
                             &cmd,
                             &mut dev_mode,
                             &mut console,
-                            fast_switch.as_deref_mut(),
-                            sprite_store.as_deref_mut(),
-                            center_id.as_deref_mut(),
+                            cvars_opt.as_deref_mut(),
+                            search_paths.as_deref(),
                             &mut rules_state,
                             &mut reset_events,
                             &mut print_events,
@@ -1724,9 +1726,8 @@ fn execute_console_command(
     cmd: &str,
     dev_mode: &mut DeveloperMode,
     console: &mut ConsoleOverlayState,
-    fast_switch: Option<&mut HudFastSwitch>,
-    sprite_store: Option<&mut crate::sprite::SpriteStore>,
-    center_id: Option<&mut HudCenterId>,
+    mut cvars_opt: Option<&mut crate::cvar::CvarRegistry>,
+    search_paths: Option<&GameSearchPaths>,
     rules_state: &mut CsGameRulesState,
     reset_events: &mut EventWriter<RoundResetEvent>,
     print_events: &mut EventWriter<HudPrintEvent>,
@@ -1738,53 +1739,64 @@ fn execute_console_command(
     let Some(head) = parts.next() else {
         return;
     };
-    let arg = parts.next();
+    let rest_val = cmd
+        .trim()
+        .strip_prefix(head)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     match head {
         "clear" => console.lines.clear(),
         "developer" => {
-            if let Some(v) = arg {
+            if let Some(v) = rest_val {
                 dev_mode.0 = v != "0";
+                if let Some(ref mut cvars) = cvars_opt {
+                    cvars.set("developer", v);
+                }
             }
             push_console_line(
                 console,
                 &format!("\"developer\" is \"{}\"", u8::from(dev_mode.0)),
             );
         }
-        "hud_fastswitch" => {
-            if let Some(fs) = fast_switch {
-                if let Some(v) = arg {
-                    fs.0 = v != "0";
+        "cvarlist" => {
+            if let Some(ref cvars) = cvars_opt {
+                let list = cvars.matching(rest_val.unwrap_or(""));
+                push_console_line(console, &format!("CVar List ({}):", list.len()));
+                for entry in list {
+                    push_console_line(
+                        console,
+                        &format!("  {:<24} = \"{}\"", entry.name, entry.string_value),
+                    );
                 }
-                push_console_line(
-                    console,
-                    &format!("\"hud_fastswitch\" is \"{}\"", u8::from(fs.0)),
-                );
             }
         }
-        "hud_centerid" => {
-            if let Some(cid) = center_id {
-                if let Some(v) = arg {
-                    cid.0 = v != "0";
+        "writecfg" => {
+            if let Some(ref cvars) = cvars_opt {
+                let body = cvars.format_archive_cfg();
+                let out_path = rest_val.unwrap_or("config.cfg");
+                match std::fs::write(out_path, body) {
+                    Ok(()) => push_console_line(console, &format!("Wrote config to {out_path}")),
+                    Err(e) => {
+                        push_console_line(console, &format!("Failed writing {out_path}: {e}"));
+                    }
                 }
-                push_console_line(
-                    console,
-                    &format!("\"hud_centerid\" is \"{}\"", u8::from(cid.0)),
-                );
             }
         }
-        "r_decal_corner_wrap" => {
-            if let Some(store) = sprite_store {
-                if let Some(v) = arg {
-                    store.corner_wrap_enabled = v != "0";
-                }
-                push_console_line(
-                    console,
-                    &format!(
-                        "\"r_decal_corner_wrap\" is \"{}\"",
-                        u8::from(store.corner_wrap_enabled)
-                    ),
-                );
+        "exec" => {
+            let Some(file) = rest_val else {
+                push_console_line(console, "Usage: exec <filename.cfg>");
+                return;
+            };
+            let content_opt = search_paths
+                .and_then(|sp| crate::cvar::resolve_cfg_path(file, sp))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .or_else(|| std::fs::read_to_string(file).ok());
+            if let (Some(content), Some(ref mut cvars)) = (content_opt, cvars_opt.as_deref_mut()) {
+                let _ = cvars.apply_cfg_str(&content);
+                push_console_line(console, &format!("Executed {file}"));
+            } else {
+                push_console_line(console, &format!("Couldn't exec {file}"));
             }
         }
         "say" => {
@@ -1877,7 +1889,7 @@ fn execute_console_command(
             );
         }
         "money" => {
-            if let Some(amt_str) = arg {
+            if let Some(amt_str) = rest_val {
                 if let Ok(amt) = amt_str.parse::<i32>()
                     && let Some((ref mut p, _)) = player_opt
                 {
@@ -1889,7 +1901,7 @@ fn execute_console_command(
             }
         }
         "buy" => {
-            if let Some(target) = arg {
+            if let Some(target) = rest_val {
                 if let Some(item) = crate::combat::parse_buy_alias(target) {
                     if let Some((ref mut p, ref mut inv)) = player_opt {
                         match crate::combat::execute_buy_transaction(
@@ -1986,7 +1998,32 @@ fn execute_console_command(
                 );
             }
         }
-        _ => push_console_line(console, &format!("Unknown command: {head}")),
+        _ => {
+            if let Some(ref mut cvars) = cvars_opt {
+                if let Some(val) = rest_val
+                    && cvars.set(head, val)
+                {
+                    if let Some(entry) = cvars.get(head) {
+                        push_console_line(
+                            console,
+                            &format!("\"{}\" changed to \"{}\"", entry.name, entry.string_value),
+                        );
+                    }
+                    return;
+                }
+                if let Some(entry) = cvars.get(head) {
+                    push_console_line(
+                        console,
+                        &format!(
+                            "\"{}\" is \"{}\" (def. \"{}\")",
+                            entry.name, entry.string_value, entry.default_value
+                        ),
+                    );
+                    return;
+                }
+            }
+            push_console_line(console, &format!("Unknown command: {head}"));
+        }
     }
 }
 
