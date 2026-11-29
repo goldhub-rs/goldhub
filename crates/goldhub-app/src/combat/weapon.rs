@@ -4157,10 +4157,12 @@ pub fn weapon_fire_and_reload_system(
                 && state.next_primary_attack <= 0.0
             {
                 if !in_bomb_zone {
+                    state.next_primary_attack = 1.0;
                     if let Some(ref mut p) = player_ctrl {
                         p.set_center_message("#C4_Plant_At_Bomb_Spot", 2.0);
                     }
                 } else if !on_ground {
+                    state.next_primary_attack = 1.0;
                     if let Some(ref mut p) = player_ctrl {
                         p.set_center_message("#C4_Plant_Must_Be_On_Ground", 2.0);
                     }
@@ -4190,6 +4192,15 @@ pub fn weapon_fire_and_reload_system(
         } else if !lmb_pressed || !in_bomb_zone || !on_ground {
             state.c4_arming = false;
             state.c4_arm_timer = 0.0;
+            // ReGameDLL CC4::WeaponIdle (1.0s on LMB release) / CC4::PrimaryAttack (1.5s on zone/ground abort)
+            state.next_primary_attack = if lmb_pressed { 1.5 } else { 1.0 };
+            if !in_bomb_zone {
+                if let Some(ref mut p) = player_ctrl {
+                    p.set_center_message("#C4_Arming_Cancelled", 2.0);
+                }
+            } else if !on_ground && let Some(ref mut p) = player_ctrl {
+                p.set_center_message("#C4_Plant_Must_Be_On_Ground", 2.0);
+            }
             for (_, _, mut anim) in &mut queries.vm {
                 anim.set_sequence(0, 15.0, true); // cancel back to C4_IDLE
             }

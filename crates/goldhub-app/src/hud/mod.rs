@@ -2204,6 +2204,9 @@ fn setup_cs_hud(
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// GoldSrc `MIN_ALPHA = 100` (`100 / 255 ≈ 0.392`) for resting HUD elements (`hud.h`).
+const HUD_MIN_ALPHA: f32 = 100.0 / 255.0;
+
 #[derive(Default)]
 struct HudHealthArmorFadeState {
     prev_hp: Option<usize>,
@@ -2212,9 +2215,22 @@ struct HudHealthArmorFadeState {
     armor_fade: f32,
 }
 
+#[derive(Default)]
+struct HudAmmoFadeState {
+    prev_weapon: Option<WeaponId>,
+    prev_clip: Option<i32>,
+    prev_reserve: Option<i32>,
+    ammo_fade: f32,
+}
+
+/// Applies GoldSrc-style `m_fFade` (`2.0 -> 0.0`) brightness pulse on top of resting `MIN_ALPHA`.
 fn hud_color_with_fade(base: Color, fade: f32) -> Color {
-    let base_alpha = base.alpha();
-    let alpha = (base_alpha + fade.clamp(0.0, 1.0) * (1.0 - base_alpha)).clamp(0.0, 1.0);
+    let rest_alpha = if base.alpha() < 0.85 {
+        HUD_MIN_ALPHA
+    } else {
+        base.alpha()
+    };
+    let alpha = (rest_alpha + fade.clamp(0.0, 2.0) * 0.5).clamp(0.0, 1.0);
     base.with_alpha(alpha)
 }
 
@@ -2294,10 +2310,10 @@ fn update_hud_health_armor_system(
     let dt = time_opt.as_ref().map_or(0.0, |t| t.delta_secs());
     let hp = (player.health.round() as usize).min(999);
     if fade_state.prev_hp.is_some_and(|prev| prev != hp) {
-        fade_state.hp_fade = 1.0;
+        fade_state.hp_fade = 2.0;
     }
     fade_state.prev_hp = Some(hp);
-    fade_state.hp_fade = (fade_state.hp_fade - dt / 1.5).max(0.0);
+    fade_state.hp_fade = (fade_state.hp_fade - dt * 0.4).max(0.0);
 
     let base_hp_color = if player.health <= 25.0 {
         CS_HUD_RED
@@ -2326,10 +2342,10 @@ fn update_hud_health_armor_system(
 
     let armor = (player.armor.round() as usize).min(999);
     if fade_state.prev_armor.is_some_and(|prev| prev != armor) {
-        fade_state.armor_fade = 1.0;
+        fade_state.armor_fade = 2.0;
     }
     fade_state.prev_armor = Some(armor);
-    fade_state.armor_fade = (fade_state.armor_fade - dt / 1.5).max(0.0);
+    fade_state.armor_fade = (fade_state.armor_fade - dt * 0.4).max(0.0);
     let armor_color = hud_color_with_fade(CS_HUD_AMBER, fade_state.armor_fade);
 
     let empty_tex = if player.has_helmet {
@@ -2383,8 +2399,12 @@ fn update_hud_health_armor_system(
 fn update_hud_flashlight_system(
     fl_query: Query<&crate::player::PlayerFlashlight>,
     mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
-    casing_query: Query<
-        &MaterialNode<HudAdditiveMaterial>,
+    mut casing_query: Query<
+        (
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Node,
+            &mut Visibility,
+        ),
         (
             With<HudFlashlightCasing>,
             Without<HudFlashlightFull>,
@@ -2451,17 +2471,23 @@ fn update_hud_flashlight_system(
         }
     }
 
-    for mat_node in &casing_query {
-        set_additive_mat(
-            mats,
-            &mat_node.0,
-            None,
-            Some(bar_color.with_alpha(alpha)),
-            None,
-        );
+    let offset = (32.0 * (1.0 - bat)).round();
+    for (mat_node, mut ui_node, mut vis) in &mut casing_query {
+        if offset > 0.0 {
+            *vis = Visibility::Inherited;
+            set_additive_mat(
+                mats,
+                &mat_node.0,
+                None,
+                Some(bar_color.with_alpha(alpha)),
+                Some(Vec4::new(0.0, 0.0, (offset / 32.0).clamp(0.0, 1.0), 1.0)),
+            );
+            ui_node.width = Val::Px(offset.clamp(0.0, 32.0));
+        } else {
+            *vis = Visibility::Hidden;
+        }
     }
 
-    let offset = (32.0 * (1.0 - bat)).round();
     for (mat_node, mut ui_node, mut vis) in &mut full_query {
         if offset < 32.0 {
             *vis = Visibility::Inherited;
@@ -3016,8 +3042,10 @@ fn update_hud_scenario_system(
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_hud_ammo_system(
+    time_opt: Option<Res<Time>>,
+    mut fade_state: Local<HudAmmoFadeState>,
     atlas_opt: Option<Res<HudAtlas>>,
     mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     weapon_query: Query<&ActiveWeaponState>,
@@ -3035,7 +3063,14 @@ fn update_hud_ammo_system(
             &MaterialNode<HudAdditiveMaterial>,
             &mut Visibility,
         )>,
-        Query<(&MaterialNode<HudAdditiveMaterial>, &mut Visibility), With<HudAmmoCaliberIcon>>,
+        Query<
+            (
+                &MaterialNode<HudAdditiveMaterial>,
+                &mut Visibility,
+                &mut Node,
+            ),
+            With<HudAmmoCaliberIcon>,
+        >,
     )>,
 ) {
     let (Ok(state), Some(atlas), Some(mats)) = (
@@ -3047,6 +3082,7 @@ fn update_hud_ammo_system(
     };
 
     if state.id == WeaponId::Knife {
+        fade_state.prev_weapon = Some(state.id);
         for mut vis in &mut ammo_nodes.p0() {
             *vis = Visibility::Hidden;
         }
@@ -3056,13 +3092,39 @@ fn update_hud_ammo_system(
         *vis = Visibility::Inherited;
     }
 
+    let dt = time_opt.as_ref().map_or(0.0, |t| t.delta_secs());
+    let changed = fade_state.prev_weapon.is_some_and(|w| w != state.id)
+        || fade_state.prev_clip.is_some_and(|c| c != state.clip)
+        || fade_state.prev_reserve.is_some_and(|r| r != state.reserve);
+    if changed {
+        fade_state.ammo_fade = 2.0;
+    }
+    fade_state.prev_weapon = Some(state.id);
+    fade_state.prev_clip = Some(state.clip);
+    fade_state.prev_reserve = Some(state.reserve);
+    fade_state.ammo_fade = (fade_state.ammo_fade - dt * 0.4).max(0.0);
+
     let def = get_weapon_def(state.id);
+    let base_clip_color = if def.uses_clip && state.clip <= 0 {
+        CS_HUD_RED
+    } else {
+        CS_HUD_AMBER
+    };
+    let clip_color = hud_color_with_fade(base_clip_color, fade_state.ammo_fade);
+    let ammo_color = hud_color_with_fade(CS_HUD_AMBER, fade_state.ammo_fade);
+
     if def.uses_clip {
         let clip = state.clip.clamp(0, 999) as usize;
         for (digit, mat_node, mut vis, mut node) in &mut ammo_nodes.p1() {
             node.display = Display::Flex;
             let (d, show) = digit_at_and_visible(clip, digit.0, 3, true);
-            set_additive_mat(mats, &mat_node.0, Some(&atlas.digits[d]), None, None);
+            set_additive_mat(
+                mats,
+                &mat_node.0,
+                Some(&atlas.digits[d]),
+                Some(clip_color),
+                None,
+            );
             *vis = if show {
                 Visibility::Inherited
             } else {
@@ -3088,7 +3150,13 @@ fn update_hud_ammo_system(
     };
     for (digit, mat_node, mut vis) in &mut ammo_nodes.p3() {
         let (d, show) = digit_at_and_visible(count_val, digit.0, 3, true);
-        set_additive_mat(mats, &mat_node.0, Some(&atlas.digits[d]), None, None);
+        set_additive_mat(
+            mats,
+            &mat_node.0,
+            Some(&atlas.digits[d]),
+            Some(ammo_color),
+            None,
+        );
         *vis = if show {
             Visibility::Inherited
         } else {
@@ -3096,9 +3164,13 @@ fn update_hud_ammo_system(
         };
     }
 
-    for (mat_node, mut cal_vis) in &mut ammo_nodes.p4() {
+    for (mat_node, mut cal_vis, mut cal_node) in &mut ammo_nodes.p4() {
         if let Some(icon) = atlas.ammo_icons.get(&def.caliber) {
-            set_additive_mat(mats, &mat_node.0, Some(icon), None, None);
+            set_additive_mat(mats, &mat_node.0, Some(icon), Some(ammo_color), None);
+            if let Some((_, _, w, h)) = def.caliber.hud7_rect() {
+                cal_node.width = Val::Px(w as f32);
+                cal_node.height = Val::Px(h as f32);
+            }
             *cal_vis = Visibility::Inherited;
         } else {
             *cal_vis = Visibility::Hidden;
@@ -3756,7 +3828,7 @@ mod tests {
             .unwrap()
             .uniform
             .color,
-            LinearRgba::from(CS_HUD_AMBER)
+            LinearRgba::from(CS_HUD_AMBER.with_alpha(HUD_MIN_ALPHA))
         );
         assert_eq!(
             mats.get(
@@ -3768,7 +3840,7 @@ mod tests {
             .unwrap()
             .uniform
             .color,
-            LinearRgba::from(CS_HUD_AMBER)
+            LinearRgba::from(CS_HUD_AMBER.with_alpha(HUD_MIN_ALPHA))
         );
 
         // Low HP (<= 25) -> cross and digits turn red in sync
