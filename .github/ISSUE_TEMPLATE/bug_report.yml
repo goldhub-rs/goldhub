@@ -1,0 +1,26 @@
+name: Bug Report
+description: Report a bug, visual parity issue, or crash in goldhub
+title: "fix(...): "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened vs. what you expected (including CS 1.6 / GoldSrc parity details)?
+    validations:
+      required: true
+  - type: input
+    id: map
+    attributes:
+      label: Map / Asset
+      placeholder: "de_dust2, de_nuke, etc."
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Load map ...
+        2. Run command / perform action ...
+    validations:
+      required: true
