@@ -179,6 +179,7 @@ pub struct ItemPickupEvent {
 
 #[derive(Debug, Clone)]
 pub struct PickupHistoryEntry {
+    pub weapon_id: Option<WeaponId>,
     pub image: Handle<Image>,
     pub size: Vec2,
     pub lifetime: f32,
@@ -1488,7 +1489,7 @@ fn setup_cs_hud(
                             },
                         ));
                     });
-                // CS 1.6: Flashlight light beam cone anchored strictly to right of casing (`x + 32px`)
+                // CS 1.6: Flashlight light beam cone anchored flush against the casing lens (`x + 30px`)
                 parent.spawn((
                     HudFlashlightBeam,
                     MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
@@ -1497,7 +1498,7 @@ fn setup_cs_hud(
                     ))),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(32.0),
+                        left: Val::Px(30.0),
                         top: Val::Px(0.0),
                         display: Display::None,
                         width: Val::Px(16.0),
@@ -1847,7 +1848,7 @@ fn setup_cs_hud(
                                             Node {
                                                 position_type: PositionType::Absolute,
                                                 left: Val::Px(10.0),
-                                                top: Val::Px(0.0),
+                                                top: Val::Px(4.0),
                                                 width: Val::Px(20.0),
                                                 height: Val::Px(4.0),
                                                 ..default()
@@ -2204,7 +2205,40 @@ fn setup_cs_hud(
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// GoldSrc `MIN_ALPHA = 100` (`100 / 255 ≈ 0.392`) for resting HUD elements (`hud.h`).
+const HUD_MIN_ALPHA: f32 = 100.0 / 255.0;
+
+#[derive(Default)]
+struct HudHealthArmorFadeState {
+    prev_hp: Option<usize>,
+    hp_fade: f32,
+    prev_armor: Option<usize>,
+    armor_fade: f32,
+}
+
+#[derive(Default)]
+struct HudAmmoFadeState {
+    prev_weapon: Option<WeaponId>,
+    prev_clip: Option<i32>,
+    prev_reserve: Option<i32>,
+    ammo_fade: f32,
+}
+
+/// Applies GoldSrc-style `m_fFade` (`2.0 -> 0.0`) brightness pulse on top of resting `MIN_ALPHA`.
+fn hud_color_with_fade(base: Color, fade: f32) -> Color {
+    let rest_alpha = if base.alpha() < 0.85 {
+        HUD_MIN_ALPHA
+    } else {
+        base.alpha()
+    };
+    let alpha = (rest_alpha + fade.clamp(0.0, 2.0) * 0.5).clamp(0.0, 1.0);
+    base.with_alpha(alpha)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_hud_health_armor_system(
+    time_opt: Option<Res<Time>>,
+    mut fade_state: Local<HudHealthArmorFadeState>,
     atlas_opt: Option<Res<HudAtlas>>,
     mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     player_query: Query<&PlayerController>,
@@ -2274,12 +2308,20 @@ fn update_hud_health_armor_system(
         return;
     };
 
+    let dt = time_opt.as_ref().map_or(0.0, |t| t.delta_secs());
     let hp = (player.health.round() as usize).min(999);
-    let hp_color = if player.health <= 25.0 {
+    if fade_state.prev_hp.is_some_and(|prev| prev != hp) {
+        fade_state.hp_fade = 2.0;
+    }
+    fade_state.prev_hp = Some(hp);
+    fade_state.hp_fade = (fade_state.hp_fade - dt * 0.4).max(0.0);
+
+    let base_hp_color = if player.health <= 25.0 {
         CS_HUD_RED
     } else {
         CS_HUD_AMBER
     };
+    let hp_color = hud_color_with_fade(base_hp_color, fade_state.hp_fade);
     for mat_node in &hp_cross_query {
         set_additive_mat(mats, &mat_node.0, None, Some(hp_color), None);
     }
@@ -2300,6 +2342,13 @@ fn update_hud_health_armor_system(
     }
 
     let armor = (player.armor.round() as usize).min(999);
+    if fade_state.prev_armor.is_some_and(|prev| prev != armor) {
+        fade_state.armor_fade = 2.0;
+    }
+    fade_state.prev_armor = Some(armor);
+    fade_state.armor_fade = (fade_state.armor_fade - dt * 0.4).max(0.0);
+    let armor_color = hud_color_with_fade(CS_HUD_AMBER, fade_state.armor_fade);
+
     let empty_tex = if player.has_helmet {
         &atlas.suithelmet_empty
     } else {
@@ -2311,7 +2360,7 @@ fn update_hud_health_armor_system(
         &atlas.suit_full
     };
     for mat_node in &armor_empty_q {
-        set_additive_mat(mats, &mat_node.0, Some(empty_tex), Some(CS_HUD_AMBER), None);
+        set_additive_mat(mats, &mat_node.0, Some(empty_tex), Some(armor_color), None);
     }
     let filled_px = ((24.0 * (armor.min(100) as f32)) / 100.0).round();
     let crop_top = (24.0 - filled_px).clamp(0.0, 24.0);
@@ -2322,7 +2371,7 @@ fn update_hud_health_armor_system(
                 mats,
                 &mat_node.0,
                 Some(full_tex),
-                Some(CS_HUD_AMBER),
+                Some(armor_color),
                 Some(Vec4::new(0.0, crop_top / 24.0, 1.0, 1.0)),
             );
             *vis = Visibility::Inherited;
@@ -2336,7 +2385,7 @@ fn update_hud_health_armor_system(
             mats,
             &mat_node.0,
             Some(&atlas.digits[d]),
-            Some(CS_HUD_AMBER),
+            Some(armor_color),
             None,
         );
         *vis = if show {
@@ -2351,8 +2400,12 @@ fn update_hud_health_armor_system(
 fn update_hud_flashlight_system(
     fl_query: Query<&crate::player::PlayerFlashlight>,
     mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
-    casing_query: Query<
-        &MaterialNode<HudAdditiveMaterial>,
+    mut casing_query: Query<
+        (
+            &MaterialNode<HudAdditiveMaterial>,
+            &mut Node,
+            &mut Visibility,
+        ),
         (
             With<HudFlashlightCasing>,
             Without<HudFlashlightFull>,
@@ -2419,17 +2472,23 @@ fn update_hud_flashlight_system(
         }
     }
 
-    for mat_node in &casing_query {
-        set_additive_mat(
-            mats,
-            &mat_node.0,
-            None,
-            Some(bar_color.with_alpha(alpha)),
-            None,
-        );
+    let offset = (32.0 * (1.0 - bat)).round();
+    for (mat_node, mut ui_node, mut vis) in &mut casing_query {
+        if offset > 0.0 {
+            *vis = Visibility::Inherited;
+            set_additive_mat(
+                mats,
+                &mat_node.0,
+                None,
+                Some(bar_color.with_alpha(alpha)),
+                Some(Vec4::new(0.0, 0.0, (offset / 32.0).clamp(0.0, 1.0), 1.0)),
+            );
+            ui_node.width = Val::Px(offset.clamp(0.0, 32.0));
+        } else {
+            *vis = Visibility::Hidden;
+        }
     }
 
-    let offset = (32.0 * (1.0 - bat)).round();
     for (mat_node, mut ui_node, mut vis) in &mut full_query {
         if offset < 32.0 {
             *vis = Visibility::Inherited;
@@ -2984,8 +3043,10 @@ fn update_hud_scenario_system(
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_hud_ammo_system(
+    time_opt: Option<Res<Time>>,
+    mut fade_state: Local<HudAmmoFadeState>,
     atlas_opt: Option<Res<HudAtlas>>,
     mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     weapon_query: Query<&ActiveWeaponState>,
@@ -3003,7 +3064,14 @@ fn update_hud_ammo_system(
             &MaterialNode<HudAdditiveMaterial>,
             &mut Visibility,
         )>,
-        Query<(&MaterialNode<HudAdditiveMaterial>, &mut Visibility), With<HudAmmoCaliberIcon>>,
+        Query<
+            (
+                &MaterialNode<HudAdditiveMaterial>,
+                &mut Visibility,
+                &mut Node,
+            ),
+            With<HudAmmoCaliberIcon>,
+        >,
     )>,
 ) {
     let (Ok(state), Some(atlas), Some(mats)) = (
@@ -3015,6 +3083,7 @@ fn update_hud_ammo_system(
     };
 
     if state.id == WeaponId::Knife {
+        fade_state.prev_weapon = Some(state.id);
         for mut vis in &mut ammo_nodes.p0() {
             *vis = Visibility::Hidden;
         }
@@ -3024,13 +3093,39 @@ fn update_hud_ammo_system(
         *vis = Visibility::Inherited;
     }
 
+    let dt = time_opt.as_ref().map_or(0.0, |t| t.delta_secs());
+    let changed = fade_state.prev_weapon.is_some_and(|w| w != state.id)
+        || fade_state.prev_clip.is_some_and(|c| c != state.clip)
+        || fade_state.prev_reserve.is_some_and(|r| r != state.reserve);
+    if changed {
+        fade_state.ammo_fade = 2.0;
+    }
+    fade_state.prev_weapon = Some(state.id);
+    fade_state.prev_clip = Some(state.clip);
+    fade_state.prev_reserve = Some(state.reserve);
+    fade_state.ammo_fade = (fade_state.ammo_fade - dt * 0.4).max(0.0);
+
     let def = get_weapon_def(state.id);
+    let base_clip_color = if def.uses_clip && state.clip <= 0 {
+        CS_HUD_RED
+    } else {
+        CS_HUD_AMBER
+    };
+    let clip_color = hud_color_with_fade(base_clip_color, fade_state.ammo_fade);
+    let ammo_color = hud_color_with_fade(CS_HUD_AMBER, fade_state.ammo_fade);
+
     if def.uses_clip {
         let clip = state.clip.clamp(0, 999) as usize;
         for (digit, mat_node, mut vis, mut node) in &mut ammo_nodes.p1() {
             node.display = Display::Flex;
             let (d, show) = digit_at_and_visible(clip, digit.0, 3, true);
-            set_additive_mat(mats, &mat_node.0, Some(&atlas.digits[d]), None, None);
+            set_additive_mat(
+                mats,
+                &mat_node.0,
+                Some(&atlas.digits[d]),
+                Some(clip_color),
+                None,
+            );
             *vis = if show {
                 Visibility::Inherited
             } else {
@@ -3056,7 +3151,13 @@ fn update_hud_ammo_system(
     };
     for (digit, mat_node, mut vis) in &mut ammo_nodes.p3() {
         let (d, show) = digit_at_and_visible(count_val, digit.0, 3, true);
-        set_additive_mat(mats, &mat_node.0, Some(&atlas.digits[d]), None, None);
+        set_additive_mat(
+            mats,
+            &mat_node.0,
+            Some(&atlas.digits[d]),
+            Some(ammo_color),
+            None,
+        );
         *vis = if show {
             Visibility::Inherited
         } else {
@@ -3064,9 +3165,13 @@ fn update_hud_ammo_system(
         };
     }
 
-    for (mat_node, mut cal_vis) in &mut ammo_nodes.p4() {
+    for (mat_node, mut cal_vis, mut cal_node) in &mut ammo_nodes.p4() {
         if let Some(icon) = atlas.ammo_icons.get(&def.caliber) {
-            set_additive_mat(mats, &mat_node.0, Some(icon), None, None);
+            set_additive_mat(mats, &mat_node.0, Some(icon), Some(ammo_color), None);
+            if let Some((_, _, w, h)) = def.caliber.hud7_rect() {
+                cal_node.width = Val::Px(w as f32);
+                cal_node.height = Val::Px(h as f32);
+            }
             *cal_vis = Visibility::Inherited;
         } else {
             *cal_vis = Visibility::Hidden;
@@ -3206,6 +3311,7 @@ pub fn update_hud_pickup_history_system(
     mut additive_mats_opt: Option<ResMut<Assets<HudAdditiveMaterial>>>,
     mut pickup_events: EventReader<ItemPickupEvent>,
     mut history: ResMut<HudHistoryResource>,
+    inv_query: Query<&PlayerWeaponInventory>,
     mut slot_query: Query<(
         &HudPickupSlot,
         &MaterialNode<HudAdditiveMaterial>,
@@ -3221,17 +3327,21 @@ pub fn update_hud_pickup_history_system(
         history.entries.retain(|e| e.lifetime < 5.0);
     }
 
+    let has_c4 = inv_query
+        .get_single()
+        .is_ok_and(|inv| inv.slot5.id == Some(WeaponId::C4));
+
     if let Some(ref atlas) = atlas_opt {
         for ev in pickup_events.read() {
             let entry_opt = if let Some(wid) = ev.weapon_id {
-                if wid == WeaponId::C4 {
-                    Some((atlas.c4_icon.clone(), Vec2::new(32.0, 32.0)))
-                } else {
-                    atlas
-                        .weapon_cards
-                        .get(&wid)
-                        .map(|c| (c.normal.clone(), Vec2::new(c.width as f32, c.height as f32)))
-                }
+                atlas
+                    .weapon_cards
+                    .get(&wid)
+                    .map(|c| (c.normal.clone(), Vec2::new(c.width as f32, c.height as f32)))
+                    .or_else(|| {
+                        (wid == WeaponId::C4)
+                            .then(|| (atlas.c4_icon.clone(), Vec2::new(32.0, 32.0)))
+                    })
             } else if let Some(cal) = ev.ammo_caliber {
                 atlas.ammo_icons.get(&cal).map(|img| {
                     let size = cal.hud7_rect().map_or(Vec2::splat(24.0), |(_, _, w, h)| {
@@ -3248,9 +3358,22 @@ pub fn update_hud_pickup_history_system(
             };
 
             if let Some((img, size)) = entry_opt {
+                // Dropping C4 turns existing C4 history entry red instead of adding a duplicate,
+                // while picking up C4 always appends a new entry and restores existing ones to amber.
+                if ev.weapon_id == Some(WeaponId::C4)
+                    && !has_c4
+                    && let Some(existing) = history
+                        .entries
+                        .iter_mut()
+                        .find(|e| e.weapon_id == Some(WeaponId::C4))
+                {
+                    existing.lifetime = 0.0;
+                    continue;
+                }
                 history.entries.insert(
                     0,
                     PickupHistoryEntry {
+                        weapon_id: ev.weapon_id,
                         image: img,
                         size,
                         lifetime: 0.0,
@@ -3269,13 +3392,18 @@ pub fn update_hud_pickup_history_system(
     for (slot, mat_node, mut node, mut vis) in &mut slot_query {
         if let Some(entry) = history.entries.get(slot.0) {
             let fade = ((5.0 - entry.lifetime) * 80.0 / 255.0).clamp(0.0, 1.0);
+            let base_col = if entry.weapon_id == Some(WeaponId::C4) && !has_c4 {
+                CS_HUD_RED
+            } else {
+                CS_HUD_AMBER
+            };
             node.width = Val::Px(entry.size.x);
             node.height = Val::Px(entry.size.y);
             set_additive_mat(
                 mats,
                 &mat_node.0,
                 Some(&entry.image),
-                Some(CS_HUD_AMBER.with_alpha(0.85 * fade)),
+                Some(base_col.with_alpha(0.85 * fade)),
                 None,
             );
             *vis = Visibility::Inherited;
@@ -3724,7 +3852,7 @@ mod tests {
             .unwrap()
             .uniform
             .color,
-            LinearRgba::from(CS_HUD_AMBER)
+            LinearRgba::from(CS_HUD_AMBER.with_alpha(HUD_MIN_ALPHA))
         );
         assert_eq!(
             mats.get(
@@ -3736,7 +3864,7 @@ mod tests {
             .unwrap()
             .uniform
             .color,
-            LinearRgba::from(CS_HUD_AMBER)
+            LinearRgba::from(CS_HUD_AMBER.with_alpha(HUD_MIN_ALPHA))
         );
 
         // Low HP (<= 25) -> cross and digits turn red in sync
@@ -3747,14 +3875,14 @@ mod tests {
         app.update();
 
         let mats = app.world().resource::<Assets<HudAdditiveMaterial>>();
+        let expected_red = LinearRgba::from(CS_HUD_RED);
+        let cross_c = mats.get(&cross_mat).unwrap().uniform.color;
         assert_eq!(
-            mats.get(&cross_mat).unwrap().uniform.color,
-            LinearRgba::from(CS_HUD_RED)
+            (cross_c.red, cross_c.green, cross_c.blue),
+            (expected_red.red, expected_red.green, expected_red.blue)
         );
-        assert_eq!(
-            mats.get(&digit_mat).unwrap().uniform.color,
-            LinearRgba::from(CS_HUD_RED)
-        );
+        assert!(cross_c.alpha >= expected_red.alpha);
+        assert_eq!(mats.get(&digit_mat).unwrap().uniform.color, cross_c);
     }
 
     #[test]

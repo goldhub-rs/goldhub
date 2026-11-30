@@ -445,11 +445,8 @@ fn player_flashlight_system(
                         FlashlightDecalMarker,
                         Mesh3d(quad),
                         MeshMaterial3d(decal_mat),
-                        Transform::from_translation(
-                            cam_gt.translation() + cam_gt.forward().as_vec3() * 128.0,
-                        )
-                        .with_scale(Vec3::splat(80.0)),
-                        Visibility::Inherited,
+                        Transform::default().with_scale(Vec3::ZERO),
+                        Visibility::Hidden,
                         bevy::render::view::RenderLayers::from_layers(&[0, 2]),
                     ))
                     .id();
@@ -769,9 +766,10 @@ pub fn player_movement_system(
         };
 
         let console_open = zones.console.as_ref().is_some_and(|c| c.open);
+        let is_dead = player.health <= 0.0;
 
         // 1. Mouse Look: Pitch and Yaw (with zoom_sensitivity_ratio proportional scaling)
-        let mouse_delta = if console_open {
+        let mouse_delta = if console_open || is_dead {
             Vec2::ZERO
         } else {
             mouse_motion.delta
@@ -797,7 +795,7 @@ pub fn player_movement_system(
         let mut buttons = 0u32;
         let move_scale = player.sim.vars.maxspeed;
 
-        if !console_open {
+        if !console_open && !is_dead {
             if keyboard.pressed(KeyCode::KeyW) {
                 forward_move += move_scale;
                 buttons |= IN_FORWARD;
@@ -953,12 +951,18 @@ pub fn player_movement_system(
                         target_pos
                     }
                 })
+        } else if is_dead {
+            eye_pos - Vec3::Y * 20.0
         } else {
             eye_pos
         };
 
         transform.translation = final_pos;
-        transform.rotation = cam_rot;
+        transform.rotation = if is_dead {
+            cam_rot * Quat::from_rotation_z(80.0_f32.to_radians())
+        } else {
+            cam_rot
+        };
     }
 }
 

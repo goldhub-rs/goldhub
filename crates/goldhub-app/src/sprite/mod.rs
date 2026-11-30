@@ -1560,7 +1560,7 @@ fn spawn_clipped_decal_on_index(
         let plane_delta = signed_dist.abs();
         let is_coplanar = ndot > 0.7;
         if is_coplanar {
-            if plane_delta > 1.5 {
+            if plane_delta > 4.5 {
                 continue;
             }
         } else if !sprite_store.corner_wrap_enabled
@@ -1622,6 +1622,59 @@ fn spawn_clipped_decal_on_index(
     spawned_any
 }
 
+/// Attempts to spawn an edge-clipped decal strictly on `model_index` using `LevelDecalSurfaceIndex`.
+/// Returns `true` if at least one face in `model_index` overlapped and received a clipped decal.
+#[allow(clippy::too_many_arguments)]
+pub fn try_spawn_clipped_surface_decal(
+    commands: &mut Commands,
+    hit_pos: Vec3,
+    wall_normal: Vec3,
+    kind: ImpactDecalKind,
+    attach_to: Option<(Entity, Vec3, Quat)>,
+    model_index: usize,
+    index: &LevelDecalSurfaceIndex,
+    sprite_store: &mut SpriteStore,
+    search_paths: &GameSearchPaths,
+    images: &mut ResMut<Assets<Image>>,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    meshes: &mut ResMut<Assets<Mesh>>,
+) -> bool {
+    let decal_name = match kind {
+        ImpactDecalKind::BulletShot => {
+            let shot_num = ((hit_pos.x.abs() * 10.0 + hit_pos.y.abs()) as usize % 5) + 1;
+            format!("{{shot{shot_num}")
+        }
+        ImpactDecalKind::BreakableGlass => {
+            let break_num = ((hit_pos.x.abs() * 11.0 + hit_pos.z.abs() * 7.0) as usize % 3) + 1;
+            format!("{{break{break_num}")
+        }
+        ImpactDecalKind::UnbreakableGlass => "{bproof1".to_string(),
+    };
+
+    let Some(mat) = sprite_store.get_or_load_decal(&decal_name, search_paths, images, materials)
+    else {
+        return false;
+    };
+
+    let size = match kind {
+        ImpactDecalKind::BulletShot | ImpactDecalKind::UnbreakableGlass => 16.0,
+        ImpactDecalKind::BreakableGlass => 32.0,
+    };
+
+    spawn_clipped_decal_on_index(
+        commands,
+        hit_pos,
+        wall_normal,
+        size,
+        &mat,
+        attach_to,
+        model_index,
+        index,
+        sprite_store,
+        meshes,
+    )
+}
+
 /// Spawns a clipped bullet or glass impact decal (`{shot1..5`, `{break1..3`, `{bproof1`).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_surface_decal(
@@ -1638,6 +1691,25 @@ pub fn spawn_surface_decal(
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
 ) {
+    if let Some(index) = decal_faces
+        && try_spawn_clipped_surface_decal(
+            commands,
+            hit_pos,
+            wall_normal,
+            kind,
+            attach_to,
+            model_index,
+            index,
+            sprite_store,
+            search_paths,
+            images,
+            materials,
+            meshes,
+        )
+    {
+        return;
+    }
+
     let decal_name = match kind {
         ImpactDecalKind::BulletShot => {
             let shot_num = ((hit_pos.x.abs() * 10.0 + hit_pos.y.abs()) as usize % 5) + 1;
@@ -1655,29 +1727,10 @@ pub fn spawn_surface_decal(
         return;
     };
 
-    // Native GoldSrc `decals.wad` texel proportions (1 texel = 1 world unit):
-    // `{shot1..5` (16x16), `{bproof1` (16x16), `{break1..3` (48x48, slightly scaled for panes).
     let size = match kind {
         ImpactDecalKind::BulletShot | ImpactDecalKind::UnbreakableGlass => 16.0,
         ImpactDecalKind::BreakableGlass => 32.0,
     };
-
-    if let Some(index) = decal_faces
-        && spawn_clipped_decal_on_index(
-            commands,
-            hit_pos,
-            wall_normal,
-            size,
-            &mat,
-            attach_to,
-            model_index,
-            index,
-            sprite_store,
-            meshes,
-        )
-    {
-        return;
-    }
 
     let quad = sprite_store.get_or_create_unit_quad(meshes);
     let decal_pos = hit_pos + wall_normal * 0.08;

@@ -209,15 +209,14 @@ pub fn spawn_skybox(
 
     tracing::info!(sky_name, "Spawned GoldSrc 6-sided Skybox cube into scene");
 
-    // Build 6-layer cubemap (+X=rt, -X=lf, +Y=up, -Y=dn, +Z=ft, -Z=bk) for BSP `sky` occluders
-    let cube_order = [0usize, 1, 4, 5, 3, 2];
+    // Build 6-layer 2D texture array in exact `sides` order (0:rt, 1:lf, 2:bk, 3:ft, 4:up, 5:dn)
     let (cw, ch) = face_pixels[0].as_ref().map_or((1, 1), |(w, h, _)| (*w, *h));
     let layer_bytes = (cw * ch * 4) as usize;
     let mut cube_data = Vec::with_capacity(layer_bytes * 6);
-    for idx in cube_order {
-        if let Some((w, h, ref px)) = face_pixels[idx]
-            && w == cw
-            && h == ch
+    for face_opt in &face_pixels {
+        if let Some((w, h, px)) = face_opt
+            && *w == cw
+            && *h == ch
             && px.len() == layer_bytes
         {
             cube_data.extend_from_slice(px);
@@ -237,7 +236,7 @@ pub fn spawn_skybox(
         RenderAssetUsages::default(),
     );
     cubemap.texture_view_descriptor = Some(TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::Cube),
+        dimension: Some(TextureViewDimension::D2Array),
         ..default()
     });
     images.add(cubemap)

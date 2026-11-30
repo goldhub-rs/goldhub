@@ -331,6 +331,60 @@ pub struct TriggerOnceEntity {
     pub bmax: Vec3,
 }
 
+/// Teleport volume entity (`trigger_teleport`).
+#[derive(Component, Debug, Clone)]
+pub struct TriggerTeleportEntity {
+    pub target: String,
+    pub bmin: Vec3,
+    pub bmax: Vec3,
+}
+
+/// Teleport target landmark (`info_teleport_destination`).
+#[derive(Component, Debug, Clone)]
+pub struct TeleportDestinationEntity {
+    pub targetname: String,
+    pub origin_gs: [f32; 3],
+    pub yaw_deg: f32,
+}
+
+/// Interactive wall/console button (`func_button`).
+#[derive(Component, Debug, Clone)]
+pub struct ButtonEntity {
+    pub model: String,
+    pub target: String,
+    pub targetname: String,
+    pub speed: f32,
+    pub wait: f32,
+    pub move_dir: Vec3,
+    pub move_distance: f32,
+    pub bmin: Vec3,
+    pub bmax: Vec3,
+    pub base_gs_origin: [f32; 3],
+    pub base_gs_mins: [f32; 3],
+    pub base_gs_maxs: [f32; 3],
+    pub press_sound: String,
+    pub is_pressed: bool,
+    pub progress: f32,
+    pub wait_timer: f32,
+}
+
+/// Vertical moving platform / elevator (`func_plat`).
+#[derive(Component, Debug, Clone)]
+pub struct PlatEntity {
+    pub model: String,
+    pub targetname: String,
+    pub speed: f32,
+    pub height: f32,
+    pub bmin: Vec3,
+    pub bmax: Vec3,
+    pub base_gs_origin: [f32; 3],
+    pub base_gs_mins: [f32; 3],
+    pub base_gs_maxs: [f32; 3],
+    pub progress: f32,
+    pub state: DoorState,
+    pub wait_timer: f32,
+}
+
 /// Assassination VIP safety zone (`func_vip_safetyzone`).
 #[derive(Component, Debug, Clone)]
 pub struct VipSafetyZoneEntity {
@@ -406,9 +460,12 @@ impl Plugin for EntityRuntimePlugin {
             Update,
             (
                 handle_fire_target_events,
+                handle_fire_target_breakables_system,
                 handle_break_entity_events,
                 update_gib_particles_system,
                 update_doors_system,
+                update_buttons_system,
+                update_plats_system,
                 interact_door_system,
                 update_explosion_flashes_system,
                 update_explosion_fireballs_system,
@@ -418,6 +475,22 @@ impl Plugin for EntityRuntimePlugin {
                 handle_round_reset_entities_system,
             ),
         );
+    }
+}
+
+fn parse_bsp_movedir(angles_str: &str) -> Vec3 {
+    if angles_str == "-1" || angles_str == "-1 0 0" {
+        Vec3::Y
+    } else if angles_str == "-2" || angles_str == "-2 0 0" {
+        Vec3::NEG_Y
+    } else {
+        let yaw = angles_str
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.0);
+        let rad = yaw.to_radians();
+        Vec3::new(rad.cos(), 0.0, -rad.sin())
     }
 }
 
@@ -478,6 +551,7 @@ pub fn spawn_bsp_interactive_entities(
         let mut angles_str = "";
         let mut dmg_str = "";
         let mut buying_str = "";
+        let mut height_str = "";
 
         for line in block.lines() {
             let trimmed = line.trim();
@@ -512,6 +586,7 @@ pub fn spawn_bsp_interactive_entities(
                         "lip" => lip_str = parts[3],
                         "dmg" => dmg_str = parts[3],
                         "buying" => buying_str = parts[3],
+                        "height" => height_str = parts[3],
                         "angle" | "angles" if angles_str.is_empty() => {
                             angles_str = parts[3];
                         }
@@ -669,19 +744,7 @@ pub fn spawn_bsp_interactive_entities(
                         Quat::from_axis_angle(rot_axis, angle_rad),
                     )
                 } else {
-                    let move_dir = if angles_str == "-1" || angles_str == "-1 0 0" {
-                        Vec3::Y
-                    } else if angles_str == "-2" || angles_str == "-2 0 0" {
-                        Vec3::NEG_Y
-                    } else {
-                        let yaw = angles_str
-                            .split_whitespace()
-                            .next()
-                            .and_then(|s| s.parse::<f32>().ok())
-                            .unwrap_or(0.0);
-                        let rad = yaw.to_radians();
-                        Vec3::new(rad.cos(), 0.0, -rad.sin())
-                    };
+                    let move_dir = parse_bsp_movedir(angles_str);
                     // GoldSrc CBaseDoor::Spawn: dist = (|movedir * (size - 2)|) - lip
                     let size_along_dir = (bmax - bmin).dot(move_dir.abs());
                     let dist = ((size_along_dir - 2.0) - lip).max(0.0);
@@ -949,6 +1012,87 @@ pub fn spawn_bsp_interactive_entities(
                     next_dmg_time: 0.0,
                 });
                 tracing::info!(dmg = dmg, "Spawned trigger_hurt entity");
+            }
+            "info_teleport_destination" => {
+                let yaw_deg = angles_str
+                    .split_whitespace()
+                    .nth(1)
+                    .or_else(|| angles_str.split_whitespace().next())
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .unwrap_or(0.0);
+                commands.spawn(TeleportDestinationEntity {
+                    targetname: targetname.to_string(),
+                    origin_gs: [gx, gy, gz + 36.0],
+                    yaw_deg,
+                });
+            }
+            "trigger_teleport" => {
+                let (bmin, bmax) =
+                    get_submodel_bounds(model_str, bevy_origin, collision_res.as_ref());
+                commands.spawn(TriggerTeleportEntity {
+                    target: target.to_string(),
+                    bmin,
+                    bmax,
+                });
+            }
+            "func_button" => {
+                let (bmin, bmax) =
+                    get_submodel_bounds(model_str, bevy_origin, collision_res.as_ref());
+                let (base_gs_mins, base_gs_maxs, base_gs_origin) =
+                    get_submodel_raw_gs(model_str, collision_res.as_ref());
+                let speed = speed_str.parse::<f32>().unwrap_or(40.0).max(1.0);
+                let wait = wait_str.parse::<f32>().unwrap_or(1.0);
+                let lip = lip_str.parse::<f32>().unwrap_or(4.0);
+                let move_dir = parse_bsp_movedir(angles_str);
+                let size = bmax - bmin;
+                let move_distance = (size.x * move_dir.x.abs()
+                    + size.y * move_dir.y.abs()
+                    + size.z * move_dir.z.abs()
+                    - lip)
+                    .max(2.0);
+                commands.spawn(ButtonEntity {
+                    model: model_str.to_string(),
+                    target: target.to_string(),
+                    targetname: targetname.to_string(),
+                    speed,
+                    wait,
+                    move_dir,
+                    move_distance,
+                    bmin,
+                    bmax,
+                    base_gs_origin,
+                    base_gs_mins,
+                    base_gs_maxs,
+                    press_sound: "buttons/button9.wav".to_string(),
+                    is_pressed: false,
+                    progress: 0.0,
+                    wait_timer: 0.0,
+                });
+            }
+            "func_plat" => {
+                let (bmin, bmax) =
+                    get_submodel_bounds(model_str, bevy_origin, collision_res.as_ref());
+                let (base_gs_mins, base_gs_maxs, base_gs_origin) =
+                    get_submodel_raw_gs(model_str, collision_res.as_ref());
+                let speed = speed_str.parse::<f32>().unwrap_or(150.0).max(1.0);
+                let lip = lip_str.parse::<f32>().unwrap_or(8.0);
+                let height = height_str
+                    .parse::<f32>()
+                    .unwrap_or_else(|_| (bmax.y - bmin.y - lip).max(16.0));
+                commands.spawn(PlatEntity {
+                    model: model_str.to_string(),
+                    targetname: targetname.to_string(),
+                    speed,
+                    height,
+                    bmin,
+                    bmax,
+                    base_gs_origin,
+                    base_gs_mins,
+                    base_gs_maxs,
+                    progress: 0.0,
+                    state: DoorState::Closed,
+                    wait_timer: 0.0,
+                });
             }
             "func_buyzone" => {
                 let (bmin, bmax) =
@@ -1218,6 +1362,32 @@ pub fn handle_fire_target_events(
                         // Doors must fully finish closing to TS_AT_BOTTOM (Closed) before trigger can re-open them.
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Fires `BreakEntityEvent` when a `FireTargetEvent` targets a `func_breakable` by `targetname`.
+pub fn handle_fire_target_breakables_system(
+    mut events: EventReader<FireTargetEvent>,
+    mut breakables: Query<&mut BreakableEntity>,
+    mut break_events: EventWriter<BreakEntityEvent>,
+) {
+    for ev in events.read() {
+        if ev.target.is_empty() {
+            continue;
+        }
+        for mut b in &mut breakables {
+            if !b.is_broken && b.targetname == ev.target {
+                b.is_broken = true;
+                b.health = 0.0;
+                let center = (b.bmin + b.bmax) * 0.5;
+                break_events.send(BreakEntityEvent {
+                    origin: center,
+                    material: b.material,
+                    model: b.model.clone(),
+                    explodemagnitude: b.explodemagnitude,
+                });
             }
         }
     }
@@ -1796,6 +1966,189 @@ fn orient_rotating_door_away(door: &mut DoorEntity, actor_pos: Vec3) {
     door.target_rot = Quat::from_axis_angle(door.rot_axis, final_angle_deg.to_radians());
 }
 
+#[allow(clippy::type_complexity)]
+fn sync_translated_submodel(
+    model: &str,
+    offset: Vec3,
+    base_gs_origin: [f32; 3],
+    base_gs_mins: [f32; 3],
+    base_gs_maxs: [f32; 3],
+    submodel_query: &mut Query<
+        (&BspSubmodelMesh, &mut Transform),
+        (
+            Without<DoorEntity>,
+            Without<crate::player::PlayerController>,
+        ),
+    >,
+    collision_res: &mut Option<ResMut<crate::player::LevelCollisionResource>>,
+) {
+    for (submesh, mut mesh_t) in submodel_query.iter_mut() {
+        if submesh.model == model {
+            mesh_t.translation = offset;
+            mesh_t.rotation = Quat::IDENTITY;
+        }
+    }
+    let Some(col_res) = collision_res.as_mut() else {
+        return;
+    };
+    let Some(col_model) = col_res.model.as_mut() else {
+        return;
+    };
+    let Some(sub_num) = model
+        .strip_prefix('*')
+        .and_then(|s| s.parse::<usize>().ok())
+    else {
+        return;
+    };
+    let gs_delta = [offset.x, -offset.z, offset.y];
+    for ent in &mut col_model.brush_entities {
+        if ent.model_index == sub_num {
+            ent.origin = [
+                base_gs_origin[0] + gs_delta[0],
+                base_gs_origin[1] + gs_delta[1],
+                base_gs_origin[2] + gs_delta[2],
+            ];
+            ent.mins = [
+                base_gs_mins[0] + gs_delta[0],
+                base_gs_mins[1] + gs_delta[1],
+                base_gs_mins[2] + gs_delta[2],
+            ];
+            ent.maxs = [
+                base_gs_maxs[0] + gs_delta[0],
+                base_gs_maxs[1] + gs_delta[1],
+                base_gs_maxs[2] + gs_delta[2],
+            ];
+        }
+    }
+}
+
+/// Updates `func_button` press travel, wait cooldown, and return animation.
+#[allow(clippy::type_complexity)]
+pub fn update_buttons_system(
+    time: Res<Time>,
+    mut button_query: Query<&mut ButtonEntity>,
+    mut submodel_query: Query<
+        (&BspSubmodelMesh, &mut Transform),
+        (
+            Without<DoorEntity>,
+            Without<crate::player::PlayerController>,
+        ),
+    >,
+    mut collision_res: Option<ResMut<crate::player::LevelCollisionResource>>,
+) {
+    let dt = time.delta_secs();
+    if dt <= 0.0 {
+        return;
+    }
+    for mut btn in &mut button_query {
+        let mut moved = false;
+        let step = (btn.speed * dt) / btn.move_distance.max(1.0);
+        if btn.is_pressed {
+            if btn.progress < 1.0 {
+                btn.progress = (btn.progress + step).min(1.0);
+                moved = true;
+            } else if btn.wait >= 0.0 {
+                btn.wait_timer -= dt;
+                if btn.wait_timer <= 0.0 {
+                    btn.is_pressed = false;
+                }
+            }
+        } else if btn.progress > 0.0 {
+            btn.progress = (btn.progress - step).max(0.0);
+            moved = true;
+        }
+        if moved {
+            let offset = btn.move_dir * (btn.move_distance * btn.progress);
+            sync_translated_submodel(
+                &btn.model,
+                offset,
+                btn.base_gs_origin,
+                btn.base_gs_mins,
+                btn.base_gs_maxs,
+                &mut submodel_query,
+                &mut collision_res,
+            );
+        }
+    }
+}
+
+/// Updates `func_plat` elevator vertical motion and carries standing player.
+#[allow(clippy::type_complexity)]
+pub fn update_plats_system(
+    time: Res<Time>,
+    mut plat_query: Query<&mut PlatEntity>,
+    mut player_query: Query<&mut crate::player::PlayerController>,
+    mut submodel_query: Query<
+        (&BspSubmodelMesh, &mut Transform),
+        (
+            Without<DoorEntity>,
+            Without<crate::player::PlayerController>,
+        ),
+    >,
+    mut collision_res: Option<ResMut<crate::player::LevelCollisionResource>>,
+) {
+    let dt = time.delta_secs();
+    if dt <= 0.0 {
+        return;
+    }
+    let mut player_opt = player_query.get_single_mut().ok();
+    for mut plat in &mut plat_query {
+        let cur_y = plat.height * plat.progress;
+        let on_plat = player_opt.as_ref().is_some_and(|p| {
+            let o = p.sim.current.origin;
+            let p_pos = Vec3::new(o[0], o[2], -o[1]);
+            let feet_y = p_pos.y - if p.sim.current.is_ducking { 18.0 } else { 36.0 };
+            p_pos.x + 16.0 >= plat.bmin.x
+                && p_pos.x - 16.0 <= plat.bmax.x
+                && p_pos.z + 16.0 >= plat.bmin.z
+                && p_pos.z - 16.0 <= plat.bmax.z
+                && (feet_y - (plat.bmax.y + cur_y)).abs() <= 10.0
+        });
+        if on_plat && plat.state == DoorState::Closed {
+            plat.state = DoorState::Opening;
+        }
+        let step = (plat.speed * dt) / plat.height.max(1.0);
+        let prev_progress = plat.progress;
+        match plat.state {
+            DoorState::Opening => {
+                plat.progress = (plat.progress + step).min(1.0);
+                if plat.progress >= 1.0 {
+                    plat.state = DoorState::Open;
+                    plat.wait_timer = 3.0;
+                }
+            }
+            DoorState::Open => {
+                plat.wait_timer -= dt;
+                if plat.wait_timer <= 0.0 && !on_plat {
+                    plat.state = DoorState::Closing;
+                }
+            }
+            DoorState::Closing => {
+                plat.progress = (plat.progress - step).max(0.0);
+                if plat.progress <= 0.0 {
+                    plat.state = DoorState::Closed;
+                }
+            }
+            DoorState::Closed => {}
+        }
+        if (plat.progress - prev_progress).abs() > f32::EPSILON {
+            let delta_y = plat.height * (plat.progress - prev_progress);
+            if on_plat && let Some(ref mut p) = player_opt {
+                p.sim.current.origin[2] += delta_y;
+            }
+            sync_translated_submodel(
+                &plat.model,
+                Vec3::new(0.0, plat.height * plat.progress, 0.0),
+                plat.base_gs_origin,
+                plat.base_gs_mins,
+                plat.base_gs_maxs,
+                &mut submodel_query,
+                &mut collision_res,
+            );
+        }
+    }
+}
+
 /// Synchronizes visual mesh transform and `SOLID_BSP` collision bounds for a door leaf.
 fn sync_door_mesh_and_collision(
     door: &DoorEntity,
@@ -2349,12 +2702,15 @@ pub fn update_doors_system(
     }
 }
 
-/// Allows the player to open/close doors using the +use (E) key.
+/// Allows the player to open/close doors and press `func_button` using the +use (E) key.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn interact_door_system(
     mut commands: Commands,
     keyboard: Res<ButtonInput<KeyCode>>,
     camera_query: Query<&GlobalTransform, (With<Camera3d>, With<crate::player::PlayerController>)>,
     mut door_query: Query<&mut DoorEntity>,
+    mut button_query: Query<&mut ButtonEntity>,
+    mut fire_events: EventWriter<FireTargetEvent>,
     search_paths: Res<GameSearchPaths>,
     mut audio_bank: ResMut<GoldSrcAudioBank>,
     mut audio_sources: ResMut<Assets<AudioSource>>,
@@ -2373,7 +2729,49 @@ pub fn interact_door_system(
 
     let mut matched_targetname: Option<String> = None;
     let mut used_any = false;
+
+    for mut btn in &mut button_query {
+        if btn.is_pressed {
+            continue;
+        }
+        let offset = btn.move_dir * (btn.move_distance * btn.progress);
+        if ray_intersects_aabb(
+            cam_pos,
+            cam_forward,
+            USE_REACH,
+            btn.bmin + offset - Vec3::splat(8.0),
+            btn.bmax + offset + Vec3::splat(8.0),
+        )
+        .is_some()
+        {
+            btn.is_pressed = true;
+            btn.wait_timer = btn.wait.max(0.1);
+            used_any = true;
+            if !btn.target.is_empty() {
+                fire_events.send(FireTargetEvent {
+                    target: btn.target.clone(),
+                });
+            }
+            if let Some(h) = audio_bank.get_or_load_sound(
+                &btn.press_sound,
+                &search_paths.dirs,
+                &mut audio_sources,
+            ) {
+                let center = (btn.bmin + btn.bmax) * 0.5 + offset;
+                commands.spawn((
+                    AudioPlayer::new(h),
+                    PlaybackSettings::DESPAWN.with_spatial(true),
+                    Transform::from_translation(center),
+                ));
+            }
+            break;
+        }
+    }
+
     for mut door in &mut door_query {
+        if used_any {
+            break;
+        }
         // GoldSrc parity: Only doors with SF_DOOR_USE_ONLY (spawnflags & 256) accept +use (E).
         // Sliding doors with triggers (de_nuke) or touch-only doors (de_inferno) ignore +use!
         if !door.use_only {
@@ -2615,6 +3013,8 @@ pub fn update_triggers_system(
     mut hurt_query: Query<&mut TriggerHurtEntity>,
     mut multi_query: Query<&mut TriggerMultipleEntity>,
     mut once_query: Query<&mut TriggerOnceEntity>,
+    tele_query: Query<&TriggerTeleportEntity>,
+    dest_query: Query<&TeleportDestinationEntity>,
     mut fire_events: EventWriter<FireTargetEvent>,
     search_paths: Option<Res<GameSearchPaths>>,
     mut audio_bank: Option<ResMut<GoldSrcAudioBank>>,
@@ -2693,6 +3093,19 @@ pub fn update_triggers_system(
                     target: once.target.clone(),
                 });
             }
+        }
+    }
+
+    // 5. Trigger Teleport -> info_teleport_destination
+    for tele in &tele_query {
+        if !tele.target.is_empty()
+            && hull_overlaps(tele.bmin, tele.bmax)
+            && let Some(dest) = dest_query.iter().find(|d| d.targetname == tele.target)
+        {
+            p_ctrl.sim.current.origin = dest.origin_gs;
+            p_ctrl.sim.current.velocity = [0.0; 3];
+            p_ctrl.yaw = (dest.yaw_deg - 90.0).to_radians();
+            break;
         }
     }
 }
@@ -2801,6 +3214,8 @@ pub fn handle_round_reset_entities_system(
         ),
     >,
     mut doors: Query<&mut DoorEntity>,
+    mut buttons: Query<&mut ButtonEntity>,
+    mut plats: Query<&mut PlatEntity>,
     mut triggers_once: Query<&mut TriggerOnceEntity>,
     mut pickups: Query<&mut DefuseKitPickup>,
     mut p_fx: RoundResetEntityParams,
@@ -2874,6 +3289,29 @@ pub fn handle_round_reset_entities_system(
                     ent.mins = door.base_gs_mins;
                     ent.maxs = door.base_gs_maxs;
                 }
+            }
+        }
+    }
+
+    for mut btn in &mut buttons {
+        btn.is_pressed = false;
+        btn.progress = 0.0;
+        btn.wait_timer = 0.0;
+        for (sub, _, mut tf) in &mut submodels {
+            if sub.model == btn.model {
+                tf.translation = Vec3::ZERO;
+                tf.rotation = Quat::IDENTITY;
+            }
+        }
+    }
+    for mut plat in &mut plats {
+        plat.state = DoorState::Closed;
+        plat.progress = 0.0;
+        plat.wait_timer = 0.0;
+        for (sub, _, mut tf) in &mut submodels {
+            if sub.model == plat.model {
+                tf.translation = Vec3::ZERO;
+                tf.rotation = Quat::IDENTITY;
             }
         }
     }
@@ -3159,5 +3597,65 @@ mod tests {
             .unwrap();
         assert_eq!(recoil.punch_pitch, 0.0);
         assert_eq!(recoil.punch_yaw, 0.0);
+    }
+
+    #[test]
+    fn test_button_and_teleport_entities() {
+        let mut app = App::new();
+        app.init_resource::<Time>();
+        app.init_resource::<GameSearchPaths>();
+        app.init_resource::<GoldSrcAudioBank>();
+        app.init_resource::<Assets<AudioSource>>();
+        app.add_event::<FireTargetEvent>();
+
+        let mut player = crate::player::PlayerController::default();
+        player.sim.current.origin = [0.0, 0.0, 0.0];
+        let player_ent = app.world_mut().spawn(player).id();
+
+        app.world_mut().spawn(TriggerTeleportEntity {
+            target: "dest_a".to_string(),
+            bmin: Vec3::splat(-32.0),
+            bmax: Vec3::splat(32.0),
+        });
+        app.world_mut().spawn(TeleportDestinationEntity {
+            targetname: "dest_a".to_string(),
+            origin_gs: [200.0, 300.0, 64.0],
+            yaw_deg: 180.0,
+        });
+        let btn_ent = app
+            .world_mut()
+            .spawn(ButtonEntity {
+                model: "*1".to_string(),
+                target: "door_a".to_string(),
+                targetname: String::new(),
+                speed: 40.0,
+                wait: 1.0,
+                move_dir: Vec3::X,
+                move_distance: 8.0,
+                bmin: Vec3::ZERO,
+                bmax: Vec3::splat(8.0),
+                base_gs_origin: [0.0; 3],
+                base_gs_mins: [0.0; 3],
+                base_gs_maxs: [8.0; 3],
+                press_sound: "buttons/button9.wav".to_string(),
+                is_pressed: true,
+                progress: 0.0,
+                wait_timer: 1.0,
+            })
+            .id();
+
+        app.add_systems(Update, (update_triggers_system, update_buttons_system));
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.1));
+        app.update();
+
+        let p = app
+            .world()
+            .get::<crate::player::PlayerController>(player_ent)
+            .unwrap();
+        assert_eq!(p.sim.current.origin, [200.0, 300.0, 64.0]);
+        let btn = app.world().get::<ButtonEntity>(btn_ent).unwrap();
+        assert!(btn.progress > 0.0);
     }
 }

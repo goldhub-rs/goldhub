@@ -1120,6 +1120,14 @@ pub fn weapon_drop_and_pickup_system(
             let drop_vel = fwd_1_3 * 400.0;
 
             let w_mdl = world_model_for_weapon(state.id);
+            if state.id == WeaponId::C4 {
+                pickup_events.send(crate::hud::ItemPickupEvent {
+                    weapon_id: Some(WeaponId::C4),
+                    ammo_caliber: None,
+                    is_defuser: false,
+                    is_kevlar: false,
+                });
+            }
             let parent = commands
                 .spawn((
                     DroppedWeapon {
@@ -2832,6 +2840,55 @@ fn find_adjacent_corner_decal(
 }
 
 /// Plays spatial surface impact audio/decals/sparks when a bullet strikes brush/wall or survivable breakable.
+type BorderDecalTarget = (usize, Option<(Entity, Vec3, Quat)>, ImpactDecalKind);
+
+fn collect_border_decal_targets(
+    hit_pos: Vec3,
+    half_size: f32,
+    primary_model_idx: usize,
+    submodels: &Query<(Entity, &crate::entity::BspSubmodelMesh, &GlobalTransform)>,
+    collision: Option<&goldhub_formats::ir::CollisionModel>,
+) -> Vec<BorderDecalTarget> {
+    let mut targets = Vec::new();
+    if primary_model_idx != 0 {
+        targets.push((0, None, ImpactDecalKind::BulletShot));
+    }
+    let Some(col_model) = collision else {
+        return targets;
+    };
+    let gs_hit = [hit_pos.x, -hit_pos.z, hit_pos.y];
+    let pad = half_size + 2.0;
+    for brush in &col_model.brush_entities {
+        if brush.model_index == 0
+            || brush.model_index == primary_model_idx
+            || brush.solid == goldhub_formats::ir::SOLID_NOT
+        {
+            continue;
+        }
+        if gs_hit[0] < brush.mins[0] - pad
+            || gs_hit[0] > brush.maxs[0] + pad
+            || gs_hit[1] < brush.mins[1] - pad
+            || gs_hit[1] > brush.maxs[1] + pad
+            || gs_hit[2] < brush.mins[2] - pad
+            || gs_hit[2] > brush.maxs[2] + pad
+        {
+            continue;
+        }
+        let m_str = format!("*{}", brush.model_index);
+        let attach = submodels
+            .iter()
+            .find(|(_, sm, _)| sm.model == m_str)
+            .map(|(e, _, gt)| (e, gt.translation(), gt.rotation()));
+        let kind = if brush.rendermode != 0 {
+            ImpactDecalKind::UnbreakableGlass
+        } else {
+            ImpactDecalKind::BulletShot
+        };
+        targets.push((brush.model_index, attach, kind));
+    }
+    targets
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn emit_surface_impact_fx(
     commands: &mut Commands,
@@ -2842,6 +2899,7 @@ fn emit_surface_impact_fx(
     rendermode: u32,
     attach_to: Option<(Entity, Vec3, Quat)>,
     model_index: usize,
+    border_targets: &[BorderDecalTarget],
     sprite_store: &mut SpriteStore,
     audio: &mut CombatAudio,
     vfx: &mut CombatVfxAssets,
@@ -2938,6 +2996,26 @@ fn emit_surface_impact_fx(
         &mut vfx.materials,
         &mut vfx.meshes,
     );
+
+    // Dual-material border projection (e.g. world metal vent trim + rendermode=4 grate submodel)
+    if let Some(index) = decal_faces_ref {
+        for &(adj_model_idx, adj_attach, adj_kind) in border_targets {
+            crate::sprite::try_spawn_clipped_surface_decal(
+                commands,
+                hit_pos,
+                hit_normal,
+                adj_kind,
+                adj_attach,
+                adj_model_idx,
+                index,
+                sprite_store,
+                &audio.search_paths,
+                &mut vfx.images,
+                &mut vfx.materials,
+                &mut vfx.meshes,
+            );
+        }
+    }
 
     // Fallback corner probe only when LevelDecalSurfaceIndex is absent (e.g. non-BSP arena)
     if decal_faces_ref.is_none()
@@ -3481,6 +3559,13 @@ fn fire_single_bullet_trace(
                         .strip_prefix('*')
                         .and_then(|s| s.parse::<usize>().ok())
                         .unwrap_or_else(|| hit_brush.map_or(0, |b| b.model_index));
+                    let border_targets = collect_border_decal_targets(
+                        hit_pos,
+                        8.0,
+                        b_model_idx,
+                        &queries.submodels,
+                        collision,
+                    );
                     emit_surface_impact_fx(
                         commands,
                         time,
@@ -3490,6 +3575,7 @@ fn fire_single_bullet_trace(
                         b_rendermode,
                         attach_to,
                         b_model_idx,
+                        &border_targets,
                         sprite_store,
                         audio,
                         vfx,
@@ -3600,6 +3686,13 @@ fn fire_single_bullet_trace(
                 None
             };
             let hit_model_idx = hit_brush.map_or(0, |b| b.model_index);
+            let border_targets = collect_border_decal_targets(
+                hit_pos,
+                8.0,
+                hit_model_idx,
+                &queries.submodels,
+                collision,
+            );
             emit_surface_impact_fx(
                 commands,
                 time,
@@ -3609,6 +3702,7 @@ fn fire_single_bullet_trace(
                 hit_rendermode,
                 attach_to,
                 hit_model_idx,
+                &border_targets,
                 sprite_store,
                 audio,
                 vfx,
@@ -4028,6 +4122,8 @@ pub fn weapon_fire_and_reload_system(
 
                 // Consume 1 grenade charge; keep item when reserve > 0 (e.g., 2nd Flashbang), else promote/retire
                 state.reserve = (state.reserve - 1).max(0);
+                state.clip = state.reserve;
+                state.clip = state.reserve;
                 if let Ok(mut inv) = queries.inventory.get_single_mut() {
                     if !inv.bucket_weapons[3].is_empty() {
                         let idx = inv.bucket_cursor[3].min(inv.bucket_weapons[3].len() - 1);
@@ -4071,10 +4167,12 @@ pub fn weapon_fire_and_reload_system(
                 && state.next_primary_attack <= 0.0
             {
                 if !in_bomb_zone {
+                    state.next_primary_attack = 1.0;
                     if let Some(ref mut p) = player_ctrl {
                         p.set_center_message("#C4_Plant_At_Bomb_Spot", 2.0);
                     }
                 } else if !on_ground {
+                    state.next_primary_attack = 1.0;
                     if let Some(ref mut p) = player_ctrl {
                         p.set_center_message("#C4_Plant_Must_Be_On_Ground", 2.0);
                     }
@@ -4104,6 +4202,15 @@ pub fn weapon_fire_and_reload_system(
         } else if !lmb_pressed || !in_bomb_zone || !on_ground {
             state.c4_arming = false;
             state.c4_arm_timer = 0.0;
+            // ReGameDLL CC4::WeaponIdle (1.0s on LMB release) / CC4::PrimaryAttack (1.5s on zone/ground abort)
+            state.next_primary_attack = if lmb_pressed { 1.5 } else { 1.0 };
+            if !in_bomb_zone {
+                if let Some(ref mut p) = player_ctrl {
+                    p.set_center_message("#C4_Arming_Cancelled", 2.0);
+                }
+            } else if !on_ground && let Some(ref mut p) = player_ctrl {
+                p.set_center_message("#C4_Plant_Must_Be_On_Ground", 2.0);
+            }
             for (_, _, mut anim) in &mut queries.vm {
                 anim.set_sequence(0, 15.0, true); // cancel back to C4_IDLE
             }
