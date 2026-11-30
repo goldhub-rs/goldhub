@@ -1,0 +1,17 @@
+name: Feature Request
+description: Propose a new feature, GoldSrc parity item, or architectural improvement
+title: "feat(...): "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the feature or parity item and its motivation.
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: GoldSrc / CS 1.6 Reference
+      description: Optional reference to original HLSDK / ReGameDLL behavior or CVars.
