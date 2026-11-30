@@ -82,28 +82,72 @@ impl CsLocalizationResource {
     }
 }
 
-/// Loaded GoldSrc `fonts.wad` `QFONT` bitmap font (`FONT0`, `FONT1`, `FONT2`) and `Verdana` TrueType UI font.
+/// Loaded GoldSrc `fonts.wad` `QFONT` bitmap fonts (`FONT0..2`) and scheme TrueType fonts (`EngineFont`, UI, Console, `CreditsFont` DHUD).
 #[derive(Resource, Clone, Default)]
 pub struct HudFontResources {
     pub ui_font: Handle<Font>,
+    /// Native CS 1.6 `EngineFont` (Verdana w600 -> GDI Bold) for `CenterPrint`, `SayText`, `StatusText`, `BuyMenu`, and `DeathNotice`.
+    pub engine_font: Handle<Font>,
+    /// CS 1.6 `CreditsFont` (Trebuchet MS Bold) for large `DHUD` messages.
+    pub dhud_font: Handle<Font>,
+    /// CS 1.6 `ConsoleText` monospace font (`Lucida Console`).
+    pub console_font: Handle<Font>,
     pub qfont0: Option<QFontData>,
     pub qfont1: Option<QFontData>,
     pub qfont2: Option<QFontData>,
 }
 
 impl HudFontResources {
-    /// Blits an ASCII string into an RGBA bitmap using GoldSrc `FONT0` (`fonts.wad`).
+    /// Returns the authentic CS 1.6 `TrackerScheme.res` `EngineFont` GDI `tall` value for window height `win_h`.
     #[must_use]
-    pub fn render_qfont_ascii_rgba(&self, text: &str, rgb: [u8; 3]) -> Option<(Vec<u8>, u32, u32)> {
+    pub const fn engine_font_size_for_height(win_h: f32) -> f32 {
+        if win_h < 600.0 {
+            12.0
+        } else if win_h < 768.0 {
+            13.0
+        } else if win_h < 1024.0 {
+            14.0
+        } else if win_h < 1200.0 {
+            20.0
+        } else {
+            24.0
+        }
+    }
+
+    /// Converts VGUI2 positive GDI `lfHeight` (`tall`) to equivalent Bevy `em` size (`~0.82 * tall`)
+    /// so rendered cap/cell height matches CS 1.6 pixel-for-pixel instead of inflating by internal leading (+21%).
+    #[must_use]
+    pub fn engine_em_size_for_height(win_h: f32) -> f32 {
+        (Self::engine_font_size_for_height(win_h) * 0.82 * 2.0).round() * 0.5
+    }
+
+    /// Blits an ASCII string into an RGBA bitmap using GoldSrc `FONT0..2` (`fonts.wad`) selected by screen width.
+    #[must_use]
+    pub fn render_qfont_ascii_rgba_for_width(
+        &self,
+        text: &str,
+        rgb: [u8; 3],
+        screen_width: f32,
+    ) -> Option<(Vec<u8>, u32, u32)> {
         if !text.is_ascii() || text.is_empty() {
             return None;
         }
-        let qf = self.qfont0.as_ref()?;
+        let qf = if screen_width >= 1280.0 {
+            self.qfont2
+                .as_ref()
+                .or(self.qfont1.as_ref())
+                .or(self.qfont0.as_ref())
+        } else if screen_width > 640.0 {
+            self.qfont1.as_ref().or(self.qfont0.as_ref())
+        } else {
+            self.qfont0.as_ref()
+        }?;
         let h = qf.row_height.max(1);
         let sw = qf.sheet_width;
+        let glyph_advance = |cw: u16| -> u32 { if cw > 0 { u32::from(cw) } else { 4 } };
         let total_w: u32 = text
             .bytes()
-            .map(|b| u32::from(qf.glyphs[usize::from(b)].char_width.max(4)))
+            .map(|b| glyph_advance(qf.glyphs[usize::from(b)].char_width))
             .sum::<u32>()
             .max(1);
         let mut out = vec![0u8; (total_w * h * 4) as usize];
@@ -132,22 +176,34 @@ impl HudFontResources {
                                 .max(u16::from(qf.rgba_pixels[src_idx + 1]))
                                 .max(u16::from(qf.rgba_pixels[src_idx + 2]));
                             let dst_idx = ((row * total_w + cursor_x + col) * 4) as usize;
-                            out[dst_idx] = ((u16::from(rgb[0]) * lum) / 255) as u8;
-                            out[dst_idx + 1] = ((u16::from(rgb[1]) * lum) / 255) as u8;
-                            out[dst_idx + 2] = ((u16::from(rgb[2]) * lum) / 255) as u8;
-                            out[dst_idx + 3] = a;
+                            // Use glyph luminance as true alpha coverage instead of opaque a=255 black blobs
+                            out[dst_idx] = rgb[0];
+                            out[dst_idx + 1] = rgb[1];
+                            out[dst_idx + 2] = rgb[2];
+                            out[dst_idx + 3] = ((lum * u16::from(a)) / 255) as u8;
                         }
                     }
                 }
             }
-            cursor_x += cw.max(4);
+            cursor_x += glyph_advance(info.char_width);
         }
         Some((out, total_w, h))
     }
+
+    /// Blits an ASCII string into an RGBA bitmap using GoldSrc `FONT0` (`fonts.wad`).
+    #[must_use]
+    pub fn render_qfont_ascii_rgba(&self, text: &str, rgb: [u8; 3]) -> Option<(Vec<u8>, u32, u32)> {
+        self.render_qfont_ascii_rgba_for_width(text, rgb, 640.0)
+    }
 }
 
-fn load_system_or_game_verdana(search_paths: &GameSearchPaths) -> Option<Vec<u8>> {
-    for rel in ["resource/fonts/verdana.ttf", "fonts/verdana.ttf"] {
+fn load_font_bytes(
+    search_paths: &GameSearchPaths,
+    game_rel_paths: &[&str],
+    win_files: &[&str],
+    unix_paths: &[&str],
+) -> Option<Vec<u8>> {
+    for rel in game_rel_paths {
         if let Some(p) = resolve_file_path(rel, search_paths)
             && let Ok(bytes) = fs::read(p)
         {
@@ -155,17 +211,16 @@ fn load_system_or_game_verdana(search_paths: &GameSearchPaths) -> Option<Vec<u8>
         }
     }
     if let Some(windir) = std::env::var_os("WINDIR") {
-        let p = PathBuf::from(windir).join("Fonts").join("verdana.ttf");
-        if p.exists()
-            && let Ok(bytes) = fs::read(p)
-        {
-            return Some(bytes);
+        for font_file in win_files {
+            let p = PathBuf::from(&windir).join("Fonts").join(font_file);
+            if p.exists()
+                && let Ok(bytes) = fs::read(p)
+            {
+                return Some(bytes);
+            }
         }
     }
-    for unix_path in [
-        "/usr/share/fonts/truetype/msttcorefonts/Verdana.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ] {
+    for unix_path in unix_paths {
         let p = Path::new(unix_path);
         if p.exists()
             && let Ok(bytes) = fs::read(p)
@@ -176,15 +231,77 @@ fn load_system_or_game_verdana(search_paths: &GameSearchPaths) -> Option<Vec<u8>
     None
 }
 
-/// Unpacks `fonts.wad` (`QFONT`) and `Verdana` UI font dynamically from `search_paths` and OS font paths.
+/// Unpacks `fonts.wad` (`QFONT`) plus `Tahoma` (UI), `Verdana Bold` (`EngineFont`), and `Trebuchet MS Bold` (`CreditsFont`/DHUD).
 #[must_use]
 pub fn load_hud_fonts(
     search_paths: &GameSearchPaths,
     fonts: &mut Assets<Font>,
 ) -> HudFontResources {
-    let ui_font = load_system_or_game_verdana(search_paths)
-        .and_then(|bytes| Font::try_from_bytes(bytes).ok())
-        .map_or_else(Handle::default, |f| fonts.add(f));
+    let ui_font = load_font_bytes(
+        search_paths,
+        &[
+            "resource/fonts/tahoma.ttf",
+            "fonts/tahoma.ttf",
+            "resource/fonts/verdana.ttf",
+            "fonts/verdana.ttf",
+        ],
+        &["tahoma.ttf", "verdana.ttf"],
+        &[
+            "/usr/share/fonts/truetype/msttcorefonts/Tahoma.ttf",
+            "/usr/share/fonts/truetype/msttcorefonts/Verdana.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ],
+    )
+    .and_then(|bytes| Font::try_from_bytes(bytes).ok())
+    .map_or_else(Handle::default, |f| fonts.add(f));
+
+    let engine_font = load_font_bytes(
+        search_paths,
+        &[
+            "resource/fonts/verdanab.ttf",
+            "fonts/verdanab.ttf",
+            "resource/fonts/verdana.ttf",
+            "fonts/verdana.ttf",
+        ],
+        &["verdanab.ttf", "tahomabd.ttf", "verdana.ttf"],
+        &[
+            "/usr/share/fonts/truetype/msttcorefonts/Verdana_Bold.ttf",
+            "/usr/share/fonts/truetype/msttcorefonts/Verdana.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ],
+    )
+    .and_then(|bytes| Font::try_from_bytes(bytes).ok())
+    .map_or_else(|| ui_font.clone(), |f| fonts.add(f));
+
+    let dhud_font = load_font_bytes(
+        search_paths,
+        &[
+            "resource/fonts/trebucbd.ttf",
+            "fonts/trebucbd.ttf",
+            "resource/fonts/trebuc.ttf",
+            "fonts/trebuc.ttf",
+        ],
+        &["trebucbd.ttf", "trebuc.ttf", "verdanab.ttf"],
+        &[
+            "/usr/share/fonts/truetype/msttcorefonts/Trebuchet_MS_Bold.ttf",
+            "/usr/share/fonts/truetype/msttcorefonts/Trebuchet_MS.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ],
+    )
+    .and_then(|bytes| Font::try_from_bytes(bytes).ok())
+    .map_or_else(|| engine_font.clone(), |f| fonts.add(f));
+
+    let console_font = load_font_bytes(
+        search_paths,
+        &["resource/fonts/lucon.ttf", "fonts/lucon.ttf"],
+        &["lucon.ttf", "consola.ttf", "cour.ttf"],
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        ],
+    )
+    .and_then(|bytes| Font::try_from_bytes(bytes).ok())
+    .map_or_else(|| ui_font.clone(), |f| fonts.add(f));
 
     let mut qfont0 = None;
     let mut qfont1 = None;
@@ -208,6 +325,9 @@ pub fn load_hud_fonts(
 
     HudFontResources {
         ui_font,
+        engine_font,
+        dhud_font,
+        console_font,
         qfont0,
         qfont1,
         qfont2,
@@ -265,8 +385,98 @@ impl Default for CsGameRulesState {
     }
 }
 
+/// `tutor_enable` cvar & active CS 1.6 `CHudTutor` green hint popup state.
+#[derive(Resource, Debug)]
+pub struct TutorState {
+    pub enabled: bool,
+    pub timer: f32,
+    pub message: String,
+    pub seen_bomb_hint: bool,
+    pub spot_cooldown: f32,
+}
+
+impl Default for TutorState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timer: 0.0,
+            message: String::new(),
+            seen_bomb_hint: false,
+            spot_cooldown: 0.0,
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct HudTutorRoot;
+
+#[derive(Component)]
+pub struct HudTutorText;
+
+/// CS 1.6 `hud_centerid` cvar controlling target StatusText placement (bottom-left vs below crosshair).
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct HudCenterId(pub bool);
+
+#[derive(Component)]
+pub struct HudStatusText;
+
+#[derive(Component)]
+pub struct HudStatusShadowText;
+
+#[derive(Component)]
+pub struct HudStatusContainer;
+
 #[derive(Component)]
 pub struct HudTalkLine(pub usize);
+
+#[derive(Component)]
+pub struct HudTalkShadowLine(pub usize);
+
+#[derive(Component)]
+pub struct HudTalkSpan(pub usize, pub usize);
+
+const MAX_TALK_SPANS: usize = 4;
+
+fn parse_saytext_segments(raw: &str, team: goldhub_game_cstrike::CsTeam) -> Vec<(Color, String)> {
+    let gold = Color::srgba(1.0, 0.70, 0.0, 1.0);
+    let team_col = match team {
+        goldhub_game_cstrike::CsTeam::CounterTerrorist => Color::srgba(0.60, 0.80, 1.0, 1.0),
+        goldhub_game_cstrike::CsTeam::Terrorist => Color::srgba(1.0, 0.25, 0.25, 1.0),
+        _ => Color::srgba(0.80, 0.80, 0.80, 1.0),
+    };
+    let green = Color::srgba(0.0, 1.0, 0.0, 1.0);
+
+    let mut out = Vec::new();
+    let mut cur_color = gold;
+    let mut cur_text = String::new();
+    for ch in raw.chars() {
+        match ch {
+            '\x01' => {
+                if !cur_text.is_empty() {
+                    out.push((cur_color, std::mem::take(&mut cur_text)));
+                }
+                cur_color = gold;
+            }
+            '\x03' => {
+                if !cur_text.is_empty() {
+                    out.push((cur_color, std::mem::take(&mut cur_text)));
+                }
+                cur_color = team_col;
+            }
+            '\x04' => {
+                if !cur_text.is_empty() {
+                    out.push((cur_color, std::mem::take(&mut cur_text)));
+                }
+                cur_color = green;
+            }
+            _ => cur_text.push(ch),
+        }
+    }
+    if !cur_text.is_empty() || out.is_empty() {
+        out.push((cur_color, cur_text));
+    }
+    out
+}
 
 #[derive(Component)]
 pub struct HudNotifySlotText(pub usize);
@@ -295,41 +505,428 @@ pub struct HudBuyMenuRoot;
 #[derive(Component)]
 pub struct HudBuyMenuText;
 
-/// Spawns `HUD_PRINTTALK`, `HUD_PRINTNOTIFY`, `developer 1`, and `~` `HUD_PRINTCONSOLE` overlay nodes.
+/// Maximum classic HL1/CS 1.6 `HUD` message channels (`1..=4`).
+pub const MAX_HUD_CHANNELS: usize = 4;
+/// Maximum simultaneous AMXX-style `DHUD` message slots.
+pub const MAX_DHUD_SLOTS: usize = 8;
+
+/// GoldSrc `TE_TEXTMESSAGE` / `CHudMessage` display animation modes (`cl_dll/message.cpp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextMessageEffect {
+    /// Classic fade-in -> hold -> fade-out (`effect = 0`).
+    #[default]
+    FadeInOut = 0,
+    /// Periodic `color2` highlight flicker (`effect = 1`).
+    Flicker = 1,
+    /// Per-character typewriter reveal with `fxtime` `color2 -> color1` scan tail (`effect = 2`).
+    Typewriter = 2,
+}
+
+/// Plugin / map `HUD` (`channels 1..=4`) or `DHUD` (`CreditsFont`) text event (`TE_TEXTMESSAGE` parity).
+#[derive(Event, Debug, Clone)]
+pub struct ClientHudMessageEvent {
+    /// Explicit channel `1..=4` for HUD messages; `None` selects an auto-slot or DHUD FIFO slot.
+    pub channel: Option<u8>,
+    /// `true` selects large bold `CreditsFont` (`DHUD`) and the 8-slot pool; `false` selects standard UI font.
+    pub is_dhud: bool,
+    pub text: String,
+    /// Normalized horizontal screen coordinate (`0.0..=1.0`, negative = centered).
+    pub x: f32,
+    /// Normalized vertical screen coordinate (`0.0..=1.0`, negative = centered).
+    pub y: f32,
+    pub effect: TextMessageEffect,
+    pub color1: Color,
+    pub color2: Color,
+    /// Seconds to fade in (`FadeInOut`/`Flicker`) or seconds per character (`Typewriter`).
+    pub fadein: f32,
+    pub fadeout: f32,
+    pub holdtime: f32,
+    /// Seconds for newly typed characters to transition from `color2` to `color1`.
+    pub fxtime: f32,
+}
+
+impl Default for ClientHudMessageEvent {
+    fn default() -> Self {
+        Self {
+            channel: Some(1),
+            is_dhud: false,
+            text: String::new(),
+            x: -1.0,
+            y: 0.65,
+            effect: TextMessageEffect::FadeInOut,
+            color1: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            color2: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            fadein: 0.25,
+            fadeout: 0.5,
+            holdtime: 3.0,
+            fxtime: 0.25,
+        }
+    }
+}
+
+/// Active timer state for a scheduled HUD or DHUD message.
+#[derive(Debug, Clone)]
+pub struct ActiveClientTextMessage {
+    pub msg: ClientHudMessageEvent,
+    pub elapsed: f32,
+    pub seed: u32,
+}
+
+/// Frame-evaluated split text for a HUD/DHUD channel slot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluatedClientText {
+    pub prefix: String,
+    pub prefix_color: Color,
+    pub tail: String,
+    pub tail_color: Color,
+}
+
+impl ActiveClientTextMessage {
+    /// Evaluates visibility, revealed prefix/tail substrings, and alpha at `self.elapsed`.
+    #[must_use]
+    pub fn evaluate(&self) -> Option<EvaluatedClientText> {
+        match self.msg.effect {
+            TextMessageEffect::FadeInOut | TextMessageEffect::Flicker => {
+                self.evaluate_fade_or_flicker()
+            }
+            TextMessageEffect::Typewriter => self.evaluate_typewriter(),
+        }
+    }
+
+    fn evaluate_fade_or_flicker(&self) -> Option<EvaluatedClientText> {
+        let c1 = self.msg.color1.to_srgba();
+        let c2 = self.msg.color2.to_srgba();
+        let fadein = self.msg.fadein.max(0.0);
+        let hold = self.msg.holdtime.max(0.0);
+        let fadeout = self.msg.fadeout.max(0.0);
+        let total = fadein + hold + fadeout;
+        if self.msg.text.is_empty() || self.elapsed >= total || total <= 0.0 {
+            return None;
+        }
+        let blend = if self.elapsed < fadein && fadein > 0.0 {
+            (self.elapsed / fadein).clamp(0.0, 1.0)
+        } else if self.elapsed < fadein + hold {
+            1.0
+        } else if fadeout > 0.0 {
+            ((total - self.elapsed) / fadeout).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let use_c2 = if self.msg.effect == TextMessageEffect::Flicker {
+            let tick = (self.elapsed * 30.0) as u32;
+            let hash = self
+                .seed
+                .wrapping_mul(747_796_405)
+                .wrapping_add(tick.wrapping_mul(2_891_336_453));
+            ((hash >> 16) % 100) < 12
+        } else {
+            false
+        };
+        let base = if use_c2 { c2 } else { c1 };
+        let color = Color::srgba(base.red, base.green, base.blue, base.alpha * blend);
+        Some(EvaluatedClientText {
+            prefix: self.msg.text.clone(),
+            prefix_color: color,
+            tail: String::new(),
+            tail_color: color,
+        })
+    }
+
+    fn evaluate_typewriter(&self) -> Option<EvaluatedClientText> {
+        let total_chars = self.msg.text.chars().count();
+        if total_chars == 0 {
+            return None;
+        }
+        let c1 = self.msg.color1.to_srgba();
+        let c2 = self.msg.color2.to_srgba();
+        let char_time = self.msg.fadein.max(0.0);
+        let scan_duration = char_time * total_chars as f32;
+        let hold = self.msg.holdtime.max(0.0);
+        let fadeout = self.msg.fadeout.max(0.0);
+        let total = scan_duration + hold + fadeout;
+        if self.elapsed >= total || total <= 0.0 {
+            return None;
+        }
+        let fade_alpha = if self.elapsed <= scan_duration + hold {
+            1.0
+        } else if fadeout > 0.0 {
+            ((total - self.elapsed) / fadeout).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let visible_chars = if char_time <= 0.0 {
+            total_chars
+        } else {
+            (((self.elapsed / char_time).floor() as usize) + 1).min(total_chars)
+        };
+        let tail_idx = visible_chars.saturating_sub(1);
+        let byte_before_tail = self
+            .msg
+            .text
+            .char_indices()
+            .nth(tail_idx)
+            .map_or(self.msg.text.len(), |(idx, _)| idx);
+        let byte_after_tail = self
+            .msg
+            .text
+            .char_indices()
+            .nth(visible_chars)
+            .map_or(self.msg.text.len(), |(idx, _)| idx);
+        let prefix = self.msg.text[..byte_before_tail].to_string();
+        let tail = self.msg.text[byte_before_tail..byte_after_tail].to_string();
+        let tail_age = if char_time > 0.0 {
+            (self.elapsed - (tail_idx as f32) * char_time).max(0.0)
+        } else {
+            self.elapsed
+        };
+        let fx = self.msg.fxtime.max(0.0);
+        let tail_blend = if fx > 0.0 && tail_age < fx {
+            (1.0 - (tail_age / fx)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let prefix_color = Color::srgba(c1.red, c1.green, c1.blue, c1.alpha * fade_alpha);
+        let tail_color = Color::srgba(
+            c1.red + (c2.red - c1.red) * tail_blend,
+            c1.green + (c2.green - c1.green) * tail_blend,
+            c1.blue + (c2.blue - c1.blue) * tail_blend,
+            (c1.alpha + (c2.alpha - c1.alpha) * tail_blend) * fade_alpha,
+        );
+        Some(EvaluatedClientText {
+            prefix,
+            prefix_color,
+            tail,
+            tail_color,
+        })
+    }
+}
+
+/// Manages 4 persistent `HUD` channel slots and up to 8 `DHUD` slots without per-frame allocations.
+#[derive(Resource, Debug, Default)]
+pub struct ClientHudMessagePool {
+    pub hud_channels: [Option<ActiveClientTextMessage>; MAX_HUD_CHANNELS],
+    pub dhud_slots: VecDeque<ActiveClientTextMessage>,
+    next_seed: u32,
+}
+
+impl ClientHudMessagePool {
+    /// Queues a `ClientHudMessageEvent` into its target HUD channel or DHUD slot.
+    pub fn push(&mut self, msg: ClientHudMessageEvent) {
+        self.next_seed = self.next_seed.wrapping_add(1);
+        let active = ActiveClientTextMessage {
+            msg,
+            elapsed: 0.0,
+            seed: self.next_seed,
+        };
+        if active.msg.is_dhud {
+            while self.dhud_slots.len() >= MAX_DHUD_SLOTS {
+                self.dhud_slots.pop_front();
+            }
+            self.dhud_slots.push_back(active);
+            return;
+        }
+        if let Some(ch) = active.msg.channel {
+            let idx = (ch.clamp(1, MAX_HUD_CHANNELS as u8) - 1) as usize;
+            self.hud_channels[idx] = Some(active);
+            return;
+        }
+        if let Some(slot) = self.hud_channels.iter_mut().find(|slot| {
+            slot.as_ref().is_some_and(|existing| {
+                (existing.msg.x - active.msg.x).abs() < 0.0001
+                    && (existing.msg.y - active.msg.y).abs() < 0.0001
+            })
+        }) {
+            *slot = Some(active);
+            return;
+        }
+        if let Some(empty) = self.hud_channels.iter_mut().find(|s| s.is_none()) {
+            *empty = Some(active);
+            return;
+        }
+        if let Some(oldest) = self.hud_channels.iter_mut().max_by(|a, b| {
+            let ea = a.as_ref().map_or(0.0, |m| m.elapsed);
+            let eb = b.as_ref().map_or(0.0, |m| m.elapsed);
+            ea.total_cmp(&eb)
+        }) {
+            *oldest = Some(active);
+        }
+    }
+
+    /// Advances active HUD and DHUD timers by `dt` seconds and expires completed entries.
+    pub fn tick(&mut self, dt: f32) {
+        for slot in &mut self.hud_channels {
+            if let Some(msg) = slot {
+                msg.elapsed += dt;
+                if msg.evaluate().is_none() {
+                    *slot = None;
+                }
+            }
+        }
+        self.dhud_slots.retain_mut(|msg| {
+            msg.elapsed += dt;
+            msg.evaluate().is_some()
+        });
+    }
+}
+
+#[derive(Component)]
+pub struct ClientTextContainerNode {
+    pub is_dhud: bool,
+    pub slot: usize,
+}
+
+#[derive(Component)]
+pub struct ClientTextPrefixSpan {
+    pub is_dhud: bool,
+    pub slot: usize,
+}
+
+#[derive(Component)]
+pub struct ClientTextTailSpan {
+    pub is_dhud: bool,
+    pub slot: usize,
+}
+
+fn spawn_client_text_slot(
+    commands: &mut Commands,
+    is_dhud: bool,
+    slot: usize,
+    font: Handle<Font>,
+    font_size: f32,
+) {
+    let smoothing = if is_dhud {
+        bevy::text::FontSmoothing::AntiAliased
+    } else {
+        bevy::text::FontSmoothing::None
+    };
+    commands
+        .spawn((
+            ClientTextContainerNode { is_dhud, slot },
+            Text::new(""),
+            TextFont {
+                font: font.clone(),
+                font_size,
+                font_smoothing: smoothing,
+            },
+            TextLayout::new_with_justify(JustifyText::Center),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                ..default()
+            },
+            GlobalZIndex(if is_dhud { 73 } else { 72 }),
+            Visibility::Hidden,
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                ClientTextPrefixSpan { is_dhud, slot },
+                TextSpan::new(""),
+                TextFont {
+                    font: font.clone(),
+                    font_size,
+                    font_smoothing: smoothing,
+                },
+                TextColor::WHITE,
+            ));
+            parent.spawn((
+                ClientTextTailSpan { is_dhud, slot },
+                TextSpan::new(""),
+                TextFont {
+                    font,
+                    font_size,
+                    font_smoothing: smoothing,
+                },
+                TextColor::WHITE,
+            ));
+        });
+}
+
+/// Spawns `HUD_PRINTTALK`, `HUD_PRINTNOTIFY`, `developer 1`, `~` `HUD_PRINTCONSOLE`, and `HUD`/`DHUD` overlay nodes.
 #[allow(clippy::too_many_lines)]
-pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
-    // 1. `HUD_PRINTTALK` bottom-left chat feed above Health bar
+pub fn spawn_text_channel_nodes(commands: &mut Commands, font_res: &HudFontResources) {
+    let ui_font = font_res.ui_font.clone();
+    let engine_font = font_res.engine_font.clone();
+    let dhud_font = font_res.dhud_font.clone();
+    let console_font = font_res.console_font.clone();
+
+    for slot in 0..MAX_HUD_CHANNELS {
+        spawn_client_text_slot(commands, false, slot, ui_font.clone(), 11.5);
+    }
+    for slot in 0..MAX_DHUD_SLOTS {
+        spawn_client_text_slot(commands, true, slot, dhud_font.clone(), 19.5);
+    }
+    // 1. `HUD_PRINTTALK` bottom-left chat feed above Health bar (`EngineFont` Verdana, crisp, 1px dropshadow)
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            bottom: Val::Px(54.0),
-            left: Val::Px(24.0),
+            bottom: Val::Px(68.0),
+            left: Val::Px(10.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(2.0),
             ..default()
         })
         .with_children(|chat| {
             for idx in 0..MAX_CHAT_LINES {
-                chat.spawn((
-                    HudTalkLine(idx),
-                    Text::new(""),
-                    TextFont {
-                        font: font.clone(),
-                        font_size: 14.0,
+                chat.spawn(Node {
+                    position_type: PositionType::Relative,
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn(Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(1.0),
+                        top: Val::Px(1.0),
                         ..default()
-                    },
-                    TextColor(Color::srgba(1.0, 0.72, 0.22, 0.94)),
-                    Visibility::Hidden,
-                ));
+                    })
+                    .with_children(|sh| {
+                        sh.spawn((
+                            HudTalkShadowLine(idx),
+                            Text::new(""),
+                            TextFont {
+                                font: engine_font.clone(),
+                                font_size: 11.5,
+                                font_smoothing: bevy::text::FontSmoothing::None,
+                            },
+                            TextColor(Color::BLACK),
+                            Visibility::Hidden,
+                        ));
+                    });
+                    row.spawn((
+                        HudTalkLine(idx),
+                        Text::new(""),
+                        TextFont {
+                            font: engine_font.clone(),
+                            font_size: 11.5,
+                            font_smoothing: bevy::text::FontSmoothing::None,
+                        },
+                        Visibility::Hidden,
+                    ))
+                    .with_children(|line_node| {
+                        for span_idx in 0..MAX_TALK_SPANS {
+                            line_node.spawn((
+                                HudTalkSpan(idx, span_idx),
+                                TextSpan::new(""),
+                                TextFont {
+                                    font: engine_font.clone(),
+                                    font_size: 11.5,
+                                    font_smoothing: bevy::text::FontSmoothing::None,
+                                },
+                                TextColor(Color::srgba(1.0, 0.70, 0.0, 1.0)),
+                            ));
+                        }
+                    });
+                });
             }
         });
 
-    // 2. `HUD_PRINTNOTIFY` top-left notify lines (`QFONT` bitmap for pure ASCII, `Verdana` fallback for Cyrillic)
+    // 2. `HUD_PRINTNOTIFY` top-left (8, 2) developer notify lines (`QFONT` bitmap for ASCII, EngineFont fallback)
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(150.0),
-            left: Val::Px(12.0),
+            top: Val::Px(2.0),
+            left: Val::Px(8.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(2.0),
             ..default()
@@ -340,11 +937,11 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
                     HudNotifySlotText(idx),
                     Text::new(""),
                     TextFont {
-                        font: font.clone(),
-                        font_size: 13.0,
-                        ..default()
+                        font: engine_font.clone(),
+                        font_size: 11.0,
+                        font_smoothing: bevy::text::FontSmoothing::None,
                     },
-                    TextColor(Color::srgba(1.0, 0.72, 0.0, 0.95)),
+                    TextColor(Color::srgba(0.94, 0.71, 0.09, 0.96)),
                     Visibility::Hidden,
                 ));
                 notify.spawn((
@@ -364,14 +961,63 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
             }
         });
 
+    // 2b. `StatusText` target identification (`CHudStatusBar` / `hud_centerid` parity, EngineFont + 1px dropshadow)
+    commands
+        .spawn((
+            HudStatusContainer,
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: Val::Px(132.0),
+                left: Val::Px(16.0),
+                width: Val::Auto,
+                ..default()
+            },
+        ))
+        .with_children(|status_wrap| {
+            status_wrap
+                .spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(1.0),
+                    top: Val::Px(1.0),
+                    width: Val::Percent(100.0),
+                    ..default()
+                })
+                .with_children(|sh| {
+                    sh.spawn((
+                        HudStatusShadowText,
+                        Text::new(""),
+                        TextFont {
+                            font: engine_font.clone(),
+                            font_size: 11.5,
+                            font_smoothing: bevy::text::FontSmoothing::None,
+                        },
+                        TextLayout::new_with_justify(JustifyText::Left),
+                        TextColor(Color::BLACK),
+                        Visibility::Hidden,
+                    ));
+                });
+            status_wrap.spawn((
+                HudStatusText,
+                Text::new(""),
+                TextFont {
+                    font: engine_font.clone(),
+                    font_size: 11.5,
+                    font_smoothing: bevy::text::FontSmoothing::None,
+                },
+                TextLayout::new_with_justify(JustifyText::Left),
+                TextColor(Color::srgba(1.0, 0.72, 0.0, 0.95)),
+                Visibility::Hidden,
+            ));
+        });
+
     // 3. Top-right `developer 1` debug HUD (`F8`)
     commands.spawn((
         HudDeveloperText,
         Text::new(""),
         TextFont {
-            font: font.clone(),
-            font_size: 12.0,
-            ..default()
+            font: ui_font,
+            font_size: 10.5,
+            font_smoothing: bevy::text::FontSmoothing::None,
         },
         TextColor(Color::srgba(0.85, 0.95, 0.70, 0.90)),
         Node {
@@ -383,10 +1029,11 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
         Visibility::Hidden,
     ));
 
-    // 4. `~` Half-screen `HUD_PRINTCONSOLE` drawer
-    spawn_console_drawer(commands, font.clone());
+    // 4. `~` Half-screen `HUD_PRINTCONSOLE` drawer (`Lucida Console` monospace)
+    spawn_console_drawer(commands, console_font);
+    spawn_tutor_overlay(commands, engine_font.clone());
 
-    // 5. Authentic CS 1.6 VGUI/Text Buy Menu
+    // 5. CS 1.6 Buy Menu
     commands
         .spawn((
             HudBuyMenuRoot,
@@ -411,11 +1058,43 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font: Handle<Font>) {
                 HudBuyMenuText,
                 Text::new(""),
                 TextFont {
-                    font,
-                    font_size: 14.0,
-                    ..default()
+                    font: engine_font,
+                    font_size: 11.5,
+                    font_smoothing: bevy::text::FontSmoothing::None,
                 },
                 TextColor(Color::srgba(1.0, 0.70, 0.18, 0.96)),
+            ));
+        });
+}
+
+fn spawn_tutor_overlay(commands: &mut Commands, engine_font: Handle<Font>) {
+    commands
+        .spawn((
+            HudTutorRoot,
+            BackgroundColor(Color::srgba(0.05, 0.16, 0.06, 0.85)),
+            BorderColor(Color::srgba(0.25, 0.78, 0.30, 0.90)),
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(64.0),
+                right: Val::Px(12.0),
+                max_width: Val::Px(280.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            GlobalZIndex(65),
+            Visibility::Hidden,
+        ))
+        .with_children(|tutor| {
+            tutor.spawn((
+                HudTutorText,
+                Text::new(""),
+                TextFont {
+                    font: engine_font,
+                    font_size: 11.5,
+                    font_smoothing: bevy::text::FontSmoothing::None,
+                },
+                TextColor(Color::srgb(0.55, 1.0, 0.55)),
             ));
         });
 }
@@ -424,13 +1103,13 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
     commands
         .spawn((
             HudConsoleRoot,
-            BackgroundColor(Color::srgba(0.08, 0.10, 0.11, 0.84)),
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.07, 0.88)),
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(0.0),
                 left: Val::Px(0.0),
                 width: Val::Percent(100.0),
-                height: Val::Percent(42.0),
+                height: Val::Percent(50.0),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::SpaceBetween,
                 padding: UiRect::all(Val::Px(12.0)),
@@ -445,20 +1124,20 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 Text::new(""),
                 TextFont {
                     font: font.clone(),
-                    font_size: 13.0,
-                    ..default()
+                    font_size: 11.0,
+                    font_smoothing: bevy::text::FontSmoothing::None,
                 },
-                TextColor(Color::srgb(0.85, 0.88, 0.85)),
+                TextColor(Color::srgba(0.94, 0.71, 0.09, 1.0)),
             ));
             console.spawn((
                 HudConsoleInputText,
                 Text::new("] "),
                 TextFont {
                     font,
-                    font_size: 14.0,
-                    ..default()
+                    font_size: 11.5,
+                    font_smoothing: bevy::text::FontSmoothing::None,
                 },
-                TextColor(Color::srgb(1.0, 0.78, 0.15)),
+                TextColor(Color::srgba(0.94, 0.71, 0.09, 1.0)),
             ));
         });
 }
@@ -475,13 +1154,28 @@ pub fn process_hud_print_events_system(
     loc: Res<CsLocalizationResource>,
     mut feed: ResMut<HudFeedState>,
     mut console: ResMut<ConsoleOverlayState>,
+    dev_mode: Option<Res<DeveloperMode>>,
+    windows: Query<&Window>,
     mut player_query: Query<&mut PlayerController>,
     mut images: ResMut<Assets<Image>>,
     font_res: Res<HudFontResources>,
-    mut talk_q: Query<(&HudTalkLine, &mut Text, &mut Visibility)>,
+    mut talk_q: Query<(&HudTalkLine, &mut TextFont, &mut Visibility)>,
+    mut talk_shadow_q: Query<
+        (
+            &HudTalkShadowLine,
+            &mut Text,
+            &mut TextFont,
+            &mut Visibility,
+        ),
+        Without<HudTalkLine>,
+    >,
+    mut talk_spans_q: Query<
+        (&HudTalkSpan, &mut TextSpan, &mut TextFont, &mut TextColor),
+        (Without<HudTalkLine>, Without<HudTalkShadowLine>),
+    >,
     mut notify_text_q: Query<
         (&HudNotifySlotText, &mut Text, &mut Visibility),
-        Without<HudTalkLine>,
+        (Without<HudTalkLine>, Without<HudTalkShadowLine>),
     >,
     mut notify_bmp_q: Query<
         (
@@ -490,10 +1184,21 @@ pub fn process_hud_print_events_system(
             &mut Node,
             &mut Visibility,
         ),
-        (Without<HudTalkLine>, Without<HudNotifySlotText>),
+        (
+            Without<HudTalkLine>,
+            Without<HudTalkShadowLine>,
+            Without<HudNotifySlotText>,
+        ),
     >,
 ) {
     let dt = time.delta_secs();
+    let (win_w, win_h) = windows
+        .get_single()
+        .map_or((1024.0, 768.0), |w| (w.width(), w.height()));
+    let talk_size = HudFontResources::engine_em_size_for_height(win_h);
+    let player_team = player_query
+        .get_single()
+        .map_or(goldhub_game_cstrike::CsTeam::Terrorist, |p| p.team);
     for ev in events.read() {
         let localized = loc.tr(&ev.text).to_string();
         match ev.channel {
@@ -508,14 +1213,18 @@ pub fn process_hud_print_events_system(
                 }
                 feed.talk
                     .push_back((localized.clone(), ev.duration.max(5.0)));
-                push_console_line(&mut console, &localized);
+                let clean: String = localized
+                    .chars()
+                    .filter(|c| !matches!(c, '\x01' | '\x03' | '\x04'))
+                    .collect();
+                push_console_line(&mut console, &clean);
             }
             HudPrintChannel::Notify => {
                 if feed.notify.len() >= MAX_NOTIFY_LINES {
                     feed.notify.pop_front();
                 }
                 feed.notify
-                    .push_back((localized.clone(), ev.duration.max(4.0)));
+                    .push_back((localized.clone(), ev.duration.max(3.0)));
                 push_console_line(&mut console, &localized);
             }
             HudPrintChannel::Console => {
@@ -533,17 +1242,68 @@ pub fn process_hud_print_events_system(
         *ttl > 0.0
     });
 
-    for (line, mut txt, mut vis) in &mut talk_q {
-        if let Some((msg, _)) = feed.talk.get(line.0) {
-            (**txt).clone_from(msg);
+    for (line, mut font, mut vis) in &mut talk_q {
+        if (font.font_size - talk_size).abs() > f32::EPSILON {
+            font.font_size = talk_size;
+        }
+        *vis = if feed.talk.get(line.0).is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+
+    for (sh, mut txt, mut font, mut vis) in &mut talk_shadow_q {
+        if (font.font_size - talk_size).abs() > f32::EPSILON {
+            font.font_size = talk_size;
+        }
+        if let Some((msg, _)) = feed.talk.get(sh.0) {
+            let clean: String = msg
+                .chars()
+                .filter(|c| !matches!(c, '\x01' | '\x03' | '\x04'))
+                .collect();
+            if **txt != clean {
+                **txt = clean;
+            }
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
         }
     }
 
+    for (span, mut txt, mut font, mut col) in &mut talk_spans_q {
+        if (font.font_size - talk_size).abs() > f32::EPSILON {
+            font.font_size = talk_size;
+        }
+        if let Some((msg, _)) = feed.talk.get(span.0) {
+            let segments = parse_saytext_segments(msg, player_team);
+            if let Some((seg_col, seg_txt)) = segments.get(span.1) {
+                let final_txt = if span.1 + 1 == MAX_TALK_SPANS && segments.len() > MAX_TALK_SPANS {
+                    segments[span.1..]
+                        .iter()
+                        .map(|(_, s)| s.as_str())
+                        .collect::<String>()
+                } else {
+                    seg_txt.clone()
+                };
+                if **txt != final_txt {
+                    **txt = final_txt;
+                }
+                col.0 = *seg_col;
+            } else if !txt.is_empty() {
+                txt.clear();
+            }
+        } else if !txt.is_empty() {
+            txt.clear();
+        }
+    }
+
+    // GoldSrc console.c:2218: Con_DrawNotify only displays when console drawer is closed & developer > 0
+    let show_notify = !console.open && dev_mode.as_ref().is_some_and(|d| d.0);
+
     for (slot, mut txt, mut vis) in &mut notify_text_q {
-        if let Some((msg, _)) = feed.notify.get(slot.0)
+        if show_notify
+            && let Some((msg, _)) = feed.notify.get(slot.0)
             && !msg.is_ascii()
         {
             (**txt).clone_from(msg);
@@ -554,7 +1314,11 @@ pub fn process_hud_print_events_system(
     }
 
     for (mut slot, mut img_node, mut ui_node, mut vis) in &mut notify_bmp_q {
-        let current_msg = feed.notify.get(slot.slot).map(|(msg, _)| msg.as_str());
+        let current_msg = if show_notify {
+            feed.notify.get(slot.slot).map(|(msg, _)| msg.as_str())
+        } else {
+            None
+        };
         if current_msg.is_none() || !current_msg.is_some_and(str::is_ascii) {
             if slot.last_text.is_some() {
                 if img_node.image != Handle::default() {
@@ -579,7 +1343,9 @@ pub fn process_hud_print_events_system(
             images.remove(&img_node.image);
         }
 
-        if let Some((rgba, w, h)) = font_res.render_qfont_ascii_rgba(msg, [255, 180, 45]) {
+        if let Some((rgba, w, h)) =
+            font_res.render_qfont_ascii_rgba_for_width(msg, [240, 180, 24], win_w)
+        {
             let img = Image::new(
                 Extent3d {
                     width: w,
@@ -606,6 +1372,140 @@ pub fn process_hud_print_events_system(
     }
 }
 
+/// Updates pooled `HUD` (`channels 1..=4`) and `DHUD` (`CreditsFont`) text slots every frame.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_client_hud_messages_system(
+    time: Res<Time>,
+    mut events: EventReader<ClientHudMessageEvent>,
+    mut pool: ResMut<ClientHudMessagePool>,
+    windows: Query<&Window>,
+    mut containers: Query<(
+        &ClientTextContainerNode,
+        &mut Node,
+        &mut TextLayout,
+        &mut Visibility,
+    )>,
+    mut prefix_spans: Query<
+        (
+            &ClientTextPrefixSpan,
+            &mut TextSpan,
+            &mut TextFont,
+            &mut TextColor,
+        ),
+        Without<ClientTextTailSpan>,
+    >,
+    mut tail_spans: Query<
+        (
+            &ClientTextTailSpan,
+            &mut TextSpan,
+            &mut TextFont,
+            &mut TextColor,
+        ),
+        Without<ClientTextPrefixSpan>,
+    >,
+) {
+    for ev in events.read() {
+        pool.push(ev.clone());
+    }
+    pool.tick(time.delta_secs());
+
+    let (win_w, win_h) = windows
+        .get_single()
+        .map_or((1280.0, 720.0), |w| (w.width(), w.height()));
+    let hud_size = if win_h < 600.0 { 10.5 } else { 11.5 };
+    let dhud_size = if win_h >= 1024.0 {
+        23.0
+    } else if win_h >= 720.0 {
+        19.5
+    } else {
+        15.0
+    };
+
+    for (container, mut ui_node, mut layout, mut vis) in &mut containers {
+        let active = if container.is_dhud {
+            pool.dhud_slots.get(container.slot)
+        } else {
+            pool.hud_channels
+                .get(container.slot)
+                .and_then(Option::as_ref)
+        };
+        let Some(active) = active else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        let Some(_eval) = active.evaluate() else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+
+        let font_size = if container.is_dhud {
+            dhud_size
+        } else {
+            hud_size
+        };
+        let line_count = active.msg.text.lines().count().max(1) as f32;
+        let approx_h = line_count * font_size * 1.25;
+        let top_px = if (active.msg.y + 1.0).abs() < 1e-4 {
+            (win_h * 0.5 - approx_h * 0.5).max(0.0)
+        } else if active.msg.y < 0.0 {
+            let y_norm = (1.0 + active.msg.y).clamp(0.0, 1.0);
+            (win_h - approx_h).max(0.0) * y_norm
+        } else {
+            (win_h - approx_h).max(0.0) * active.msg.y.clamp(0.0, 1.0)
+        };
+        ui_node.top = Val::Px(top_px);
+        if (active.msg.x + 1.0).abs() < 1e-4 {
+            ui_node.left = Val::Px(0.0);
+            ui_node.width = Val::Percent(100.0);
+            layout.justify = JustifyText::Center;
+        } else {
+            let x_norm = if active.msg.x < 0.0 {
+                (1.0 + active.msg.x).clamp(0.0, 0.95)
+            } else {
+                active.msg.x.clamp(0.0, 0.95)
+            };
+            ui_node.left = Val::Px(win_w * x_norm);
+            ui_node.width = Val::Auto;
+            layout.justify = JustifyText::Left;
+        }
+        *vis = Visibility::Inherited;
+    }
+
+    for (span, mut text, mut font, mut color) in &mut prefix_spans {
+        let active = if span.is_dhud {
+            pool.dhud_slots.get(span.slot)
+        } else {
+            pool.hud_channels.get(span.slot).and_then(Option::as_ref)
+        };
+        font.font_size = if span.is_dhud { dhud_size } else { hud_size };
+        if let Some(eval) = active.and_then(ActiveClientTextMessage::evaluate) {
+            if **text != eval.prefix {
+                (**text).clone_from(&eval.prefix);
+            }
+            color.0 = eval.prefix_color;
+        } else if !text.is_empty() {
+            text.clear();
+        }
+    }
+
+    for (span, mut text, mut font, mut color) in &mut tail_spans {
+        let active = if span.is_dhud {
+            pool.dhud_slots.get(span.slot)
+        } else {
+            pool.hud_channels.get(span.slot).and_then(Option::as_ref)
+        };
+        font.font_size = if span.is_dhud { dhud_size } else { hud_size };
+        if let Some(eval) = active.and_then(ActiveClientTextMessage::evaluate) {
+            if **text != eval.tail {
+                (**text).clone_from(&eval.tail);
+            }
+            color.0 = eval.tail_color;
+        } else if !text.is_empty() {
+            text.clear();
+        }
+    }
+}
+
 fn push_console_line(console: &mut ConsoleOverlayState, line: &str) {
     for sub in line.lines() {
         if console.lines.len() >= MAX_CONSOLE_LINES {
@@ -626,8 +1526,11 @@ pub fn update_console_and_dev_hud_system(
     mut dev_mode: ResMut<DeveloperMode>,
     mut console: ResMut<ConsoleOverlayState>,
     mut fast_switch: Option<ResMut<HudFastSwitch>>,
+    mut sprite_store: Option<ResMut<crate::sprite::SpriteStore>>,
+    mut center_id: Option<ResMut<HudCenterId>>,
     mut reset_events: EventWriter<RoundResetEvent>,
     mut print_events: EventWriter<HudPrintEvent>,
+    mut hud_msg_events: EventWriter<ClientHudMessageEvent>,
     mut rules_state: ResMut<CsGameRulesState>,
     mut player_query: Query<(
         &mut PlayerController,
@@ -656,11 +1559,15 @@ pub fn update_console_and_dev_hud_system(
 ) {
     if keyboard.just_pressed(KeyCode::F8) {
         dev_mode.0 = !dev_mode.0;
-        print_events.send(HudPrintEvent {
-            channel: HudPrintChannel::Notify,
-            text: format!("developer {}", u8::from(dev_mode.0)),
-            duration: 3.0,
-        });
+        let line = format!("developer {}", u8::from(dev_mode.0));
+        push_console_line(&mut console, &line);
+        if dev_mode.0 {
+            print_events.send(HudPrintEvent {
+                channel: HudPrintChannel::Notify,
+                text: line,
+                duration: 3.0,
+            });
+        }
     }
 
     if keyboard.just_pressed(KeyCode::Backquote) {
@@ -686,8 +1593,12 @@ pub fn update_console_and_dev_hud_system(
                             &mut dev_mode,
                             &mut console,
                             fast_switch.as_deref_mut(),
+                            sprite_store.as_deref_mut(),
+                            center_id.as_deref_mut(),
                             &mut rules_state,
                             &mut reset_events,
+                            &mut print_events,
+                            &mut hud_msg_events,
                             player_opt,
                             &loc,
                         );
@@ -720,10 +1631,15 @@ pub fn update_console_and_dev_hud_system(
             .collect::<Vec<_>>()
             .join("\n");
         for mut txt in &mut body_q {
-            (**txt).clone_from(&joined);
+            if **txt != joined {
+                (**txt).clone_from(&joined);
+            }
         }
+        let prompt = format!("] {}_", console.input);
         for mut txt in &mut input_q {
-            **txt = format!("] {}_", console.input);
+            if **txt != prompt {
+                (**txt).clone_from(&prompt);
+            }
         }
     }
 
@@ -732,7 +1648,7 @@ pub fn update_console_and_dev_hud_system(
             if let Ok((player, _, weapon)) = player_query.get_single() {
                 let ori = player.sim.current.origin;
                 let w_name = weapon.map_or("Knife", |w| crate::combat::get_weapon_def(w.id).name);
-                **txt = format!(
+                let formatted = format!(
                     "dev 1 | {:?} {:?} t:{:.1} | T:{} CT:{} | {} (${}) | ({:.0},{:.0},{:.0})",
                     rules_state.rules.map_flags.primary_kind(),
                     rules_state.rules.state,
@@ -745,9 +1661,14 @@ pub fn update_console_and_dev_hud_system(
                     ori[1],
                     ori[2],
                 );
+                if **txt != formatted {
+                    **txt = formatted;
+                }
             }
-            *vis = Visibility::Inherited;
-        } else {
+            if *vis != Visibility::Inherited {
+                *vis = Visibility::Inherited;
+            }
+        } else if *vis != Visibility::Hidden {
             *vis = Visibility::Hidden;
         }
     }
@@ -757,6 +1678,7 @@ const fn console_key_char(key: KeyCode) -> Option<char> {
     Some(match key {
         KeyCode::Space => ' ',
         KeyCode::Minus => '_',
+        KeyCode::Period => '.',
         KeyCode::Digit0 => '0',
         KeyCode::Digit1 => '1',
         KeyCode::Digit2 => '2',
@@ -803,8 +1725,12 @@ fn execute_console_command(
     dev_mode: &mut DeveloperMode,
     console: &mut ConsoleOverlayState,
     fast_switch: Option<&mut HudFastSwitch>,
+    sprite_store: Option<&mut crate::sprite::SpriteStore>,
+    center_id: Option<&mut HudCenterId>,
     rules_state: &mut CsGameRulesState,
     reset_events: &mut EventWriter<RoundResetEvent>,
+    print_events: &mut EventWriter<HudPrintEvent>,
+    hud_msg_events: &mut EventWriter<ClientHudMessageEvent>,
     mut player_opt: Option<(&mut PlayerController, Option<&mut PlayerWeaponInventory>)>,
     loc: &CsLocalizationResource,
 ) {
@@ -835,6 +1761,98 @@ fn execute_console_command(
                     &format!("\"hud_fastswitch\" is \"{}\"", u8::from(fs.0)),
                 );
             }
+        }
+        "hud_centerid" => {
+            if let Some(cid) = center_id {
+                if let Some(v) = arg {
+                    cid.0 = v != "0";
+                }
+                push_console_line(
+                    console,
+                    &format!("\"hud_centerid\" is \"{}\"", u8::from(cid.0)),
+                );
+            }
+        }
+        "r_decal_corner_wrap" => {
+            if let Some(store) = sprite_store {
+                if let Some(v) = arg {
+                    store.corner_wrap_enabled = v != "0";
+                }
+                push_console_line(
+                    console,
+                    &format!(
+                        "\"r_decal_corner_wrap\" is \"{}\"",
+                        u8::from(store.corner_wrap_enabled)
+                    ),
+                );
+            }
+        }
+        "say" => {
+            let body = cmd.strip_prefix("say").unwrap_or("").trim();
+            if !body.is_empty() {
+                print_events.send(HudPrintEvent {
+                    channel: HudPrintChannel::Talk,
+                    text: format!("Player: {body}"),
+                    duration: 5.0,
+                });
+            }
+        }
+        "center_msg" => {
+            let body = cmd.strip_prefix("center_msg").unwrap_or("").trim();
+            let text = if body.is_empty() {
+                "Bomb has been planted!"
+            } else {
+                body
+            };
+            print_events.send(HudPrintEvent {
+                channel: HudPrintChannel::Center,
+                text: text.to_string(),
+                duration: 4.0,
+            });
+        }
+        "hud_msg" => {
+            let body = cmd.strip_prefix("hud_msg").unwrap_or("").trim();
+            let text = if body.is_empty() {
+                "DMG: -48 HP\nHUD Channel 1 Typewriter"
+            } else {
+                body
+            };
+            hud_msg_events.send(ClientHudMessageEvent {
+                channel: Some(1),
+                is_dhud: false,
+                text: text.to_string(),
+                x: 0.04,
+                y: 0.58,
+                effect: TextMessageEffect::Typewriter,
+                color1: Color::srgba(0.15, 0.95, 0.30, 0.95),
+                color2: Color::srgba(1.0, 1.0, 1.0, 1.0),
+                fadein: 0.04,
+                fadeout: 0.5,
+                holdtime: 3.0,
+                fxtime: 0.25,
+            });
+        }
+        "dhud_msg" => {
+            let body = cmd.strip_prefix("dhud_msg").unwrap_or("").trim();
+            let text = if body.is_empty() {
+                "HEADSHOT! +100% DHUD"
+            } else {
+                body
+            };
+            hud_msg_events.send(ClientHudMessageEvent {
+                channel: None,
+                is_dhud: true,
+                text: text.to_string(),
+                x: -1.0,
+                y: 0.20,
+                effect: TextMessageEffect::Typewriter,
+                color1: Color::srgba(0.15, 0.80, 1.0, 1.0),
+                color2: Color::srgba(1.0, 0.92, 0.35, 1.0),
+                fadein: 0.04,
+                fadeout: 0.6,
+                holdtime: 3.0,
+                fxtime: 0.30,
+            });
         }
         "sv_restart" | "sv_restartround" => {
             rules_state.rules.t_score = 0;
@@ -1065,12 +2083,12 @@ pub fn update_cs_game_rules_system(
             duration: 5.0,
         });
         print_events.send(HudPrintEvent {
-            channel: HudPrintChannel::Notify,
+            channel: HudPrintChannel::Console,
             text: format!(
                 "{:?} (T:{} CT:{})",
                 outcome.reason, rules_state.rules.t_score, rules_state.rules.ct_score
             ),
-            duration: 5.0,
+            duration: 0.0,
         });
 
         if let (Some(paths), Some(ref mut bank), Some(ref mut sources)) =
@@ -1119,6 +2137,7 @@ pub fn update_buy_menu_system(
     mut text_q: Query<&mut Text, (With<HudBuyMenuText>, Without<HudBuyMenuRoot>)>,
     mut print_events: EventWriter<HudPrintEvent>,
     mut pickup_events: EventWriter<super::ItemPickupEvent>,
+    mut blink_acct: ResMut<super::HudBlinkAcct>,
     loc: Res<CsLocalizationResource>,
 ) {
     if console.open {
@@ -1158,7 +2177,7 @@ pub fn update_buy_menu_system(
             if !player.in_buy_zone {
                 play_sound("common/wpn_denyselect.wav");
                 print_events.send(HudPrintEvent {
-                    channel: HudPrintChannel::Notify,
+                    channel: HudPrintChannel::Center,
                     text: loc.tr("#Cannot_Buy_This").to_string(),
                     duration: 3.0,
                 });
@@ -1167,7 +2186,7 @@ pub fn update_buy_menu_system(
                 let buy_sec = rules_state.rules.buy_time.round() as u32;
                 let msg = loc.tr("#Cant_buy").replace("%s1", &buy_sec.to_string());
                 print_events.send(HudPrintEvent {
-                    channel: HudPrintChannel::Notify,
+                    channel: HudPrintChannel::Center,
                     text: msg,
                     duration: 3.0,
                 });
@@ -1243,7 +2262,7 @@ pub fn update_buy_menu_system(
                             &rules_state.rules,
                             item,
                         ) {
-                            Ok((cost, _)) => {
+                            Ok((_cost, _)) => {
                                 let snd = match item {
                                     goldhub_game_cstrike::BuyItem::PrimaryAmmo
                                     | goldhub_game_cstrike::BuyItem::SecondaryAmmo => {
@@ -1256,34 +2275,65 @@ pub fn update_buy_menu_system(
                                     _ => "items/gunpickup2.wav",
                                 };
                                 play_sound(snd);
-                                let (wid, cal, is_def) = match item {
+                                let (wid, cal, is_def, is_kev) = match item {
                                     goldhub_game_cstrike::BuyItem::Weapon(w) => {
-                                        (Some(w), None, false)
+                                        (Some(w), None, false, false)
                                     }
-                                    goldhub_game_cstrike::BuyItem::Flashbang => {
-                                        (Some(crate::combat::WeaponId::Flashbang), None, false)
+                                    goldhub_game_cstrike::BuyItem::PrimaryAmmo => (
+                                        None,
+                                        inv_opt
+                                            .as_deref()
+                                            .and_then(|inv| inv.slot1.id)
+                                            .map(|w| crate::combat::get_weapon_def(w).caliber),
+                                        false,
+                                        false,
+                                    ),
+                                    goldhub_game_cstrike::BuyItem::SecondaryAmmo => (
+                                        None,
+                                        inv_opt
+                                            .as_deref()
+                                            .and_then(|inv| inv.slot2.id)
+                                            .map(|w| crate::combat::get_weapon_def(w).caliber),
+                                        false,
+                                        false,
+                                    ),
+                                    goldhub_game_cstrike::BuyItem::Kevlar
+                                    | goldhub_game_cstrike::BuyItem::KevlarHelmet => {
+                                        (None, None, false, true)
                                     }
-                                    goldhub_game_cstrike::BuyItem::HeGrenade => {
-                                        (Some(crate::combat::WeaponId::HeGrenade), None, false)
+                                    goldhub_game_cstrike::BuyItem::Flashbang => (
+                                        Some(crate::combat::WeaponId::Flashbang),
+                                        None,
+                                        false,
+                                        false,
+                                    ),
+                                    goldhub_game_cstrike::BuyItem::HeGrenade => (
+                                        Some(crate::combat::WeaponId::HeGrenade),
+                                        None,
+                                        false,
+                                        false,
+                                    ),
+                                    goldhub_game_cstrike::BuyItem::SmokeGrenade => (
+                                        Some(crate::combat::WeaponId::SmokeGrenade),
+                                        None,
+                                        false,
+                                        false,
+                                    ),
+                                    goldhub_game_cstrike::BuyItem::DefusalKit => {
+                                        (None, None, true, false)
                                     }
-                                    goldhub_game_cstrike::BuyItem::SmokeGrenade => {
-                                        (Some(crate::combat::WeaponId::SmokeGrenade), None, false)
+                                    goldhub_game_cstrike::BuyItem::NightVision => {
+                                        (None, None, false, false)
                                     }
-                                    goldhub_game_cstrike::BuyItem::DefusalKit => (None, None, true),
-                                    _ => (None, None, false),
                                 };
-                                if wid.is_some() || is_def {
+                                if wid.is_some() || cal.is_some() || is_def || is_kev {
                                     pickup_events.send(super::ItemPickupEvent {
                                         weapon_id: wid,
                                         ammo_caliber: cal,
                                         is_defuser: is_def,
+                                        is_kevlar: is_kev,
                                     });
                                 }
-                                print_events.send(HudPrintEvent {
-                                    channel: HudPrintChannel::Notify,
-                                    text: format!("Bought for ${cost}"),
-                                    duration: 2.0,
-                                });
                                 match item {
                                     goldhub_game_cstrike::BuyItem::PrimaryAmmo
                                     | goldhub_game_cstrike::BuyItem::SecondaryAmmo => {}
@@ -1294,10 +2344,13 @@ pub fn update_buy_menu_system(
                             }
                             Err(loc_key) => {
                                 play_sound("common/wpn_denyselect.wav");
+                                if loc_key == "#Not_Enough_Money" {
+                                    blink_acct.timer = 1.0;
+                                }
                                 let buy_sec = rules_state.rules.buy_time.round() as u32;
                                 let msg = loc.tr(loc_key).replace("%s1", &buy_sec.to_string());
                                 print_events.send(HudPrintEvent {
-                                    channel: HudPrintChannel::Notify,
+                                    channel: HudPrintChannel::Center,
                                     text: msg,
                                     duration: 3.0,
                                 });
@@ -1331,6 +2384,203 @@ pub fn update_buy_menu_system(
             }
         } else if !txt.is_empty() {
             txt.clear();
+        }
+    }
+}
+
+/// Updates CS 1.6 `CHudTutor` (`tutor_enable`) green hint popups (bomb carrier, spotted friend/enemy).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_hud_tutor_system(
+    time: Res<Time>,
+    mut tutor: ResMut<TutorState>,
+    player_query: Query<&PlayerController>,
+    inv_query: Query<&crate::combat::weapon::PlayerWeaponInventory>,
+    mut root_q: Query<&mut Visibility, (With<HudTutorRoot>, Without<HudTutorText>)>,
+    mut text_q: Query<&mut Text, (With<HudTutorText>, Without<HudTutorRoot>)>,
+) {
+    let dt = time.delta_secs();
+    if dt > 0.0 {
+        tutor.timer = (tutor.timer - dt).max(0.0);
+        tutor.spot_cooldown = (tutor.spot_cooldown - dt).max(0.0);
+    }
+    if !tutor.enabled {
+        tutor.timer = 0.0;
+    }
+
+    if tutor.enabled
+        && let Ok(player) = player_query.get_single()
+    {
+        let has_c4 = inv_query
+            .get_single()
+            .is_ok_and(|inv| inv.slot5.id == Some(crate::combat::weapon::WeaponId::C4));
+        if has_c4 && !tutor.seen_bomb_hint && player.health > 0.0 {
+            tutor.seen_bomb_hint = true;
+            tutor.message =
+                "You have the bomb!\nFind the target zone or drop the bomb for another Terrorist."
+                    .to_string();
+            tutor.timer = 5.0;
+        } else if !has_c4 {
+            tutor.seen_bomb_hint = false;
+        }
+    }
+
+    let show = tutor.enabled && tutor.timer > 0.0 && !tutor.message.is_empty();
+    for mut vis in &mut root_q {
+        let target = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != target {
+            *vis = target;
+        }
+    }
+    if show {
+        for mut txt in &mut text_q {
+            if **txt != tutor.message {
+                (**txt).clone_from(&tutor.message);
+            }
+        }
+    }
+}
+
+/// Updates CS 1.6 `StatusText` target identification (`Hostage: Health %`, `Friend`/`Enemy`) with `hud_centerid` positioning and 1px dropshadow.
+fn ray_aabb_hit_distance(
+    origin: Vec3,
+    dir: Vec3,
+    bmin: Vec3,
+    bmax: Vec3,
+    max_t: f32,
+) -> Option<f32> {
+    let mut tmin = 0.0f32;
+    let mut tmax = max_t;
+    for axis in 0..3 {
+        let (o, d, mn, mx) = (origin[axis], dir[axis], bmin[axis], bmax[axis]);
+        if d.abs() < 1e-6 {
+            if o < mn || o > mx {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut t1 = (mn - o) * inv;
+            let mut t2 = (mx - o) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return None;
+            }
+        }
+    }
+    Some(tmin)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_hud_target_status_system(
+    center_id: Res<HudCenterId>,
+    windows: Query<&Window>,
+    camera_q: Query<&GlobalTransform, (With<Camera3d>, With<PlayerController>)>,
+    hostage_q: Query<(
+        &crate::studio::HostageEntity,
+        &crate::studio::world_entity::EntityCollisionBounds,
+        &GlobalTransform,
+    )>,
+    mut container_q: Query<&mut Node, With<HudStatusContainer>>,
+    mut status_q: Query<
+        (
+            &mut Text,
+            &mut TextFont,
+            &mut TextColor,
+            &mut TextLayout,
+            &mut Visibility,
+        ),
+        (With<HudStatusText>, Without<HudStatusShadowText>),
+    >,
+    mut status_shadow_q: Query<
+        (&mut Text, &mut TextFont, &mut TextLayout, &mut Visibility),
+        (With<HudStatusShadowText>, Without<HudStatusText>),
+    >,
+) {
+    let Ok(cam_tf) = camera_q.get_single() else {
+        return;
+    };
+    let origin = cam_tf.translation();
+    let dir = cam_tf.forward().as_vec3();
+
+    let mut hit_hp: Option<f32> = None;
+    let mut best_t = 1024.0f32;
+    for (hostage, bounds, h_tf) in &hostage_q {
+        if hostage.is_dead || hostage.health <= 0.0 {
+            continue;
+        }
+        let pos = h_tf.translation();
+        if let Some(tmin) =
+            ray_aabb_hit_distance(origin, dir, pos + bounds.mins, pos + bounds.maxs, best_t)
+            && tmin < best_t
+        {
+            best_t = tmin;
+            hit_hp = Some(hostage.health);
+        }
+    }
+
+    let hit_msg = hit_hp.map(|hp| format!("Hostage: Health {:.0}%", hp.round().max(1.0)));
+    if let Some(msg) = hit_msg {
+        let win_h = windows.get_single().map_or(768.0, Window::height);
+        let status_size = HudFontResources::engine_em_size_for_height(win_h);
+        for (mut txt, mut font, mut color, mut layout, mut vis) in &mut status_q {
+            if **txt != msg {
+                (**txt).clone_from(&msg);
+            }
+            if (font.font_size - status_size).abs() > f32::EPSILON {
+                font.font_size = status_size;
+            }
+            color.0 = Color::srgba(1.0, 0.72, 0.0, 0.95);
+            layout.justify = if center_id.0 {
+                JustifyText::Center
+            } else {
+                JustifyText::Left
+            };
+            *vis = Visibility::Inherited;
+        }
+        for (mut txt, mut font, mut layout, mut vis) in &mut status_shadow_q {
+            if **txt != msg {
+                (**txt).clone_from(&msg);
+            }
+            if (font.font_size - status_size).abs() > f32::EPSILON {
+                font.font_size = status_size;
+            }
+            layout.justify = if center_id.0 {
+                JustifyText::Center
+            } else {
+                JustifyText::Left
+            };
+            *vis = Visibility::Inherited;
+        }
+        for mut node in &mut container_q {
+            if center_id.0 {
+                node.top = Val::Percent(56.0);
+                node.bottom = Val::Auto;
+                node.left = Val::Px(0.0);
+                node.width = Val::Percent(100.0);
+            } else {
+                node.top = Val::Auto;
+                node.bottom = Val::Px(132.0);
+                node.left = Val::Px(16.0);
+                node.width = Val::Auto;
+            }
+        }
+    } else {
+        for (_, _, _, _, mut vis) in &mut status_q {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+        }
+        for (_, _, _, mut vis) in &mut status_shadow_q {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
         }
     }
 }
@@ -1424,5 +2674,109 @@ mod tests {
         );
         let reset_count = app.world().resource::<Events<RoundResetEvent>>().len();
         assert_eq!(reset_count, 1);
+    }
+
+    #[test]
+    fn test_round_end_routes_to_center_not_notify() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<BombMapParams>();
+        app.insert_resource(ScenarioMapData {
+            has_bomb_target: true,
+            has_bomb_zone: true,
+            ..Default::default()
+        });
+        app.init_resource::<CsGameRulesState>();
+        app.init_resource::<GameSearchPaths>();
+        app.init_resource::<GoldSrcAudioBank>();
+        app.init_resource::<Assets<AudioSource>>();
+        app.add_event::<HudPrintEvent>();
+        app.add_event::<RoundResetEvent>();
+        app.add_systems(Update, update_cs_game_rules_system);
+
+        app.world_mut().spawn(PlayerController {
+            team: CsTeam::CounterTerrorist,
+            money: 800,
+            ..Default::default()
+        });
+        app.update();
+
+        app.world_mut()
+            .resource_mut::<ScenarioMapData>()
+            .bomb_defused = true;
+        app.update();
+
+        let events = app.world().resource::<Events<HudPrintEvent>>();
+        let mut reader = events.get_cursor();
+        let emitted: Vec<HudPrintEvent> = reader.read(events).cloned().collect();
+        assert!(emitted.iter().any(|e| e.channel == HudPrintChannel::Center));
+        assert!(!emitted.iter().any(|e| e.channel == HudPrintChannel::Notify));
+    }
+
+    #[test]
+    fn test_client_hud_message_typewriter_and_pool_channels() {
+        let mut pool = ClientHudMessagePool::default();
+        pool.push(ClientHudMessageEvent {
+            channel: Some(1),
+            is_dhud: false,
+            text: "ABCD".into(),
+            x: 0.1,
+            y: 0.5,
+            effect: TextMessageEffect::Typewriter,
+            color1: Color::srgba(0.0, 1.0, 0.0, 1.0),
+            color2: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            fadein: 0.1,
+            holdtime: 1.0,
+            fadeout: 0.2,
+            fxtime: 0.2,
+        });
+
+        let eval0 = pool.hud_channels[0]
+            .as_ref()
+            .and_then(ActiveClientTextMessage::evaluate)
+            .expect("char 1 revealed at t=0");
+        assert_eq!(eval0.prefix, "");
+        assert_eq!(eval0.tail, "A");
+
+        pool.tick(0.25);
+        let eval2 = pool.hud_channels[0]
+            .as_ref()
+            .and_then(ActiveClientTextMessage::evaluate)
+            .expect("3 chars revealed at t=0.25");
+        assert_eq!(eval2.prefix, "AB");
+        assert_eq!(eval2.tail, "C");
+
+        // Replacing channel 1 overwrites active message cleanly
+        pool.push(ClientHudMessageEvent {
+            channel: Some(1),
+            text: "NEW".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            pool.hud_channels[0].as_ref().map(|m| m.msg.text.as_str()),
+            Some("NEW")
+        );
+
+        // DHUD pool caps at MAX_DHUD_SLOTS (8) in FIFO order
+        for i in 0..10 {
+            pool.push(ClientHudMessageEvent {
+                channel: None,
+                is_dhud: true,
+                text: format!("D{i}"),
+                ..Default::default()
+            });
+        }
+        assert_eq!(pool.dhud_slots.len(), MAX_DHUD_SLOTS);
+        assert_eq!(pool.dhud_slots.front().unwrap().msg.text, "D2");
+        assert_eq!(pool.dhud_slots.back().unwrap().msg.text, "D9");
+    }
+
+    #[test]
+    fn test_engine_font_size_matches_tracker_scheme_thresholds() {
+        assert_eq!(HudFontResources::engine_font_size_for_height(480.0), 12.0);
+        assert_eq!(HudFontResources::engine_font_size_for_height(600.0), 13.0);
+        assert_eq!(HudFontResources::engine_font_size_for_height(768.0), 14.0);
+        assert_eq!(HudFontResources::engine_font_size_for_height(1080.0), 20.0);
+        assert_eq!(HudFontResources::engine_font_size_for_height(1440.0), 24.0);
     }
 }

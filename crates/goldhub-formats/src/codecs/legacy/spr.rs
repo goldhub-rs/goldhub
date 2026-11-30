@@ -324,9 +324,9 @@ fn decode_pixels_to_rgba(indices: &[u8], palette: &[u8], tex_format: u32) -> Vec
                     let r = palette[p_idx];
                     let g = palette[p_idx + 1];
                     let b = palette[p_idx + 2];
-                    // Additive brightness: alpha proportional to luminance for standard alpha blend
-                    let a = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
-                    out.extend_from_slice(&[r, g, b, a as u8]);
+                    // GoldSrc GL_SRC_ALPHA, GL_ONE preserves full alpha (255) so AlphaMode::Add
+                    // does not square edge brightness by RGB luminance.
+                    out.extend_from_slice(&[r, g, b, 255]);
                 } else {
                     out.extend_from_slice(&[0, 0, 0, 0]);
                 }

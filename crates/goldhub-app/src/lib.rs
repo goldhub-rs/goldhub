@@ -124,6 +124,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>()
             .init_resource::<Assets<AudioSource>>()

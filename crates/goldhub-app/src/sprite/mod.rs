@@ -10,10 +10,17 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MaterialPlugin,
+};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
+use bevy::render::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::render::render_asset::RenderAssetUsages;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    AsBindGroup, CompareFunction, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    TextureDimension, TextureFormat,
+};
 use bevy::render::view::RenderLayers;
 use goldhub_formats::codecs::AssetDecoder;
 use goldhub_formats::codecs::legacy::{SpriteData, SpriteDecoder, Wad3Decoder};
@@ -30,8 +37,40 @@ pub struct SpriteAsset {
     pub tex_format: u32,
 }
 
+/// Pipeline extension disabling depth testing (`GL_DEPTH_TEST` off) for GoldSrc `kRenderGlow` halos.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct GlowNoDepthExtension {}
+
+impl MaterialExtension for GlowNoDepthExtension {
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(ref mut ds) = descriptor.depth_stencil {
+            ds.depth_compare = CompareFunction::Always;
+            ds.depth_write_enabled = false;
+        }
+        Ok(())
+    }
+}
+
+/// Additive unlit material rendered without depth clipping for GoldSrc `env_glow` entities.
+pub type GlowMaterial = ExtendedMaterial<StandardMaterial, GlowNoDepthExtension>;
+
+/// Runtime component driving `R_SpriteGlowBlend` LOS visibility and distance dissipation for `env_glow`.
+#[derive(Component, Debug, Clone)]
+pub struct EnvGlowSprite {
+    pub origin: Vec3,
+    pub base_size: f32,
+    pub base_rgb: [f32; 3],
+    pub base_alpha: f32,
+    pub renderfx: u32,
+}
+
 /// Resource managing decoded sprites and materials.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct SpriteStore {
     pub sprites: HashMap<String, SpriteAsset>,
     pub decals: HashMap<String, Handle<StandardMaterial>>,
@@ -50,6 +89,36 @@ pub struct SpriteStore {
     pub bullet_tracer_mat: Option<Handle<StandardMaterial>>,
     pub grenade_fallback_mat: Option<Handle<StandardMaterial>>,
     pub flashlight_mat: Option<Handle<StandardMaterial>>,
+    /// Cvar `r_decal_corner_wrap` toggle (`true` enables L-corner perpendicular face projection).
+    pub corner_wrap_enabled: bool,
+    /// Maximum distance (world units) from a perpendicular L-corner plane for wrap projection.
+    pub corner_wrap_dist: f32,
+}
+
+impl Default for SpriteStore {
+    fn default() -> Self {
+        Self {
+            sprites: HashMap::new(),
+            decals: HashMap::new(),
+            decals_wad_cache: None,
+            unit_quad_mesh: None,
+            spark_streak_mesh: None,
+            spark_mat_bright: None,
+            spark_mat_amber: None,
+            smoke_cloud_mesh: None,
+            spark_dot_mat: None,
+            brass_mesh: None,
+            brass_mat: None,
+            unit_sphere_mesh: None,
+            blood_mat: None,
+            dust_puff_mat: None,
+            bullet_tracer_mat: None,
+            grenade_fallback_mat: None,
+            flashlight_mat: None,
+            corner_wrap_enabled: true,
+            corner_wrap_dist: 3.5,
+        }
+    }
 }
 
 impl SpriteStore {
@@ -312,23 +381,34 @@ impl SpriteStore {
             let img_handle = images.add(image);
 
             let is_wall_puff = key.contains("wall_puff");
-            let alpha_mode = if is_wall_puff {
-                AlphaMode::Blend
+            let is_black_smoke = key.contains("black_smoke");
+            let is_steam = key.contains("steam1");
+            let is_fireball = key.contains("fexplo") || key.contains("eexplo");
+            let alpha_mode = if is_wall_puff || is_black_smoke {
+                AlphaMode::Add
             } else {
                 match sprite.tex_format {
                     1 => AlphaMode::Add,       // SPR_ADDITIVE
                     3 => AlphaMode::Mask(0.5), // SPR_ALPHTEST
                     0 => AlphaMode::Opaque,    // SPR_NORMAL
-                    _ => AlphaMode::Blend,     // SPR_INDEXALPHA
+                    _ => AlphaMode::Blend,     // SPR_INDEXALPHA (steam1, gas_puff_01)
                 }
             };
 
+            let base_color = if is_wall_puff {
+                Color::srgba(0.30, 0.30, 0.30, 0.70)
+            } else if is_black_smoke {
+                Color::srgba(165.0 / 255.0, 165.0 / 255.0, 165.0 / 255.0, 140.0 / 255.0)
+            } else if is_steam {
+                Color::srgba(28.0 / 255.0, 28.0 / 255.0, 28.0 / 255.0, 1.0)
+            } else if is_fireball {
+                Color::srgba(1.0, 1.0, 1.0, 180.0 / 255.0)
+            } else {
+                Color::WHITE
+            };
+
             let mat = StandardMaterial {
-                base_color: if is_wall_puff {
-                    Color::srgba(0.85, 0.85, 0.85, 0.40)
-                } else {
-                    Color::WHITE
-                },
+                base_color,
                 base_color_texture: Some(img_handle),
                 cull_mode: None,
                 unlit: true,
@@ -411,6 +491,14 @@ pub struct AnimatedSprite {
     pub is_looping: bool,
 }
 
+/// Tracks an unshared per-particle `StandardMaterial` so GPU memory is released on despawn.
+#[derive(Component, Debug, Clone)]
+pub struct OwnedParticleMaterial(pub Handle<StandardMaterial>);
+
+/// Tracks multiple unshared per-particle `StandardMaterial` frames (e.g. multi-frame animated smoke clouds).
+#[derive(Component, Debug, Clone)]
+pub struct OwnedParticleMaterials(pub Vec<Handle<StandardMaterial>>);
+
 /// Marker component for viewmodel-attached sprites whose local orientation already faces the overlay camera.
 #[derive(Component, Debug)]
 pub struct StickyViewModelSprite;
@@ -482,7 +570,7 @@ pub fn despawn_decal_entity(
     if let (Some(mesh_assets), Some(mesh_handle)) = (meshes, decal.custom_mesh.as_ref()) {
         mesh_assets.remove(mesh_handle);
     }
-    commands.entity(entity).despawn();
+    commands.entity(entity).despawn_recursive();
 }
 
 /// Marker component for camera-facing billboard quad sprites (e.g. embers, static puffs, sparks).
@@ -702,7 +790,7 @@ pub fn spawn_explosion_sprite(
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
 ) {
-    // Primary fireball (scale ~2.5-3.0 -> 280x280)
+    // Primary fireball (`fexplo.spr` 80x96 * 2.5 = 200x240, +30 Z, 30 fps, +8 u/s upward drift)
     if let Some(sprite) = sprite_store
         .get_or_load_sprite("sprites/fexplo.spr", search_paths, images, materials)
         .or_else(|| {
@@ -716,45 +804,166 @@ pub fn spawn_explosion_sprite(
         && let Some(first_mat) = sprite.materials.first().cloned()
     {
         let quad = sprite_store.get_or_create_unit_quad(meshes);
+        let w = (sprite.width.max(1) as f32) * 2.5;
+        let h = (sprite.height.max(1) as f32) * 2.5;
         commands.spawn((
             Mesh3d(quad),
             MeshMaterial3d(first_mat),
-            Transform::from_translation(origin + Vec3::Y * 45.0).with_scale(Vec3::splat(280.0)),
+            Transform::from_translation(origin + Vec3::Y * 30.0).with_scale(Vec3::new(w, h, 1.0)),
             bevy::render::view::NoFrustumCulling,
+            RisingSmokeSprite { speed: 8.0 },
             AnimatedSprite {
                 materials: sprite.materials,
                 current_frame: 0,
                 timer: 0.0,
-                frame_duration: 1.0 / 28.0,
+                frame_duration: 1.0 / 30.0,
                 is_looping: false,
             },
         ));
     }
 
-    // Secondary offset plume (`eexplo.spr` at +320 scale)
+    // Secondary offset plume (`eexplo.spr` 80x80 * 3.0 = 240x240, random ±64 XZ / +40..45 Y, 30 fps, +8 u/s drift)
     if let Some(sprite2) =
         sprite_store.get_or_load_sprite("sprites/eexplo.spr", search_paths, images, materials)
         && let Some(first_mat2) = sprite2.materials.first().cloned()
     {
+        let mut s = origin.x.to_bits() ^ origin.z.to_bits().rotate_left(13);
+        let mut rand_unit = || -> f32 {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            (((s & 0xFFFF) as f32) / 65536.0) * 2.0 - 1.0
+        };
+        let off_x = rand_unit() * 64.0;
+        let off_z = rand_unit() * 64.0;
+        let off_y = 42.5 + rand_unit() * 2.5;
         let quad = sprite_store.get_or_create_unit_quad(meshes);
+        let w = (sprite2.width.max(1) as f32) * 3.0;
+        let h = (sprite2.height.max(1) as f32) * 3.0;
         commands.spawn((
             Mesh3d(quad),
             MeshMaterial3d(first_mat2),
-            Transform::from_translation(origin + Vec3::new(14.0, 75.0, -10.0))
-                .with_scale(Vec3::splat(320.0)),
+            Transform::from_translation(origin + Vec3::new(off_x, off_y, off_z))
+                .with_scale(Vec3::new(w, h, 1.0)),
             bevy::render::view::NoFrustumCulling,
+            RisingSmokeSprite { speed: 8.0 },
             AnimatedSprite {
                 materials: sprite2.materials,
                 current_frame: 0,
                 timer: 0.0,
-                frame_duration: 1.0 / 26.0,
+                frame_duration: 1.0 / 30.0,
                 is_looping: false,
             },
         ));
     }
 }
 
-/// Spawns 20 billowing CS 1.6 smoke cloud billboards when a smoke grenade deploys (`sprites/gas_puff_01.spr`, 22s).
+/// Spawns an authentic `zerogxplode.spr` explosion burst for `func_breakable` (`explodemagnitude > 0`).
+pub fn spawn_breakable_explosion_sprite(
+    commands: &mut Commands,
+    origin: Vec3,
+    sprite_store: &mut SpriteStore,
+    search_paths: &GameSearchPaths,
+    images: &mut ResMut<Assets<Image>>,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    meshes: &mut ResMut<Assets<Mesh>>,
+) {
+    if let Some(sprite) = sprite_store
+        .get_or_load_sprite("sprites/zerogxplode.spr", search_paths, images, materials)
+        .or_else(|| {
+            sprite_store.get_or_load_sprite("sprites/fexplo.spr", search_paths, images, materials)
+        })
+        && let Some(first_mat) = sprite.materials.first().cloned()
+    {
+        let quad = sprite_store.get_or_create_unit_quad(meshes);
+        commands.spawn((
+            Mesh3d(quad),
+            MeshMaterial3d(first_mat),
+            Transform::from_translation(origin + Vec3::Y * 8.0).with_scale(Vec3::splat(96.0)),
+            bevy::render::view::NoFrustumCulling,
+            AnimatedSprite {
+                materials: sprite.materials,
+                current_frame: 0,
+                timer: 0.0,
+                frame_duration: 1.0 / 24.0,
+                is_looping: false,
+            },
+        ));
+    }
+}
+
+/// Spawns a stationary additive glowing billboard halo for BSP `env_glow` entities (`kRenderGlow` parity).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_env_glow_sprite(
+    commands: &mut Commands,
+    origin: Vec3,
+    model_path: &str,
+    rgb: [u8; 3],
+    renderamt: u8,
+    scale: f32,
+    renderfx: u32,
+    sprite_store: &mut SpriteStore,
+    search_paths: &GameSearchPaths,
+    images: &mut ResMut<Assets<Image>>,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    glow_materials: &mut ResMut<Assets<GlowMaterial>>,
+    meshes: &mut ResMut<Assets<Mesh>>,
+) {
+    let spr_path = if model_path.is_empty() {
+        "sprites/flare1.spr"
+    } else {
+        model_path
+    };
+    let Some(sprite) = sprite_store.get_or_load_sprite(spr_path, search_paths, images, materials)
+    else {
+        return;
+    };
+    let Some(base_tex) = sprite
+        .materials
+        .first()
+        .and_then(|h| materials.get(h).and_then(|m| m.base_color_texture.clone()))
+    else {
+        return;
+    };
+
+    let amt = (f32::from(renderamt) / 255.0).clamp(0.1, 1.0);
+    let r = (f32::from(rgb[0]) / 255.0) * amt;
+    let g = (f32::from(rgb[1]) / 255.0) * amt;
+    let b = (f32::from(rgb[2]) / 255.0) * amt;
+
+    let mat_handle = glow_materials.add(ExtendedMaterial {
+        base: StandardMaterial {
+            base_color: Color::srgba(r, g, b, amt),
+            base_color_texture: Some(base_tex),
+            emissive: LinearRgba::new(r, g, b, 1.0),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            cull_mode: None,
+            ..default()
+        },
+        extension: GlowNoDepthExtension {},
+    });
+
+    // GoldSrc gl_sprite.c: R_DrawSpriteQuad uses full sprite dimensions * scale (64.0 * 1.0 = 64.0)
+    let world_size = sprite.width.max(32) as f32 * scale.clamp(0.25, 4.0);
+    let quad = sprite_store.get_or_create_unit_quad(meshes);
+    commands.spawn((
+        Mesh3d(quad),
+        MeshMaterial3d(mat_handle),
+        Transform::from_translation(origin).with_scale(Vec3::splat(world_size)),
+        Visibility::default(),
+        bevy::render::view::NoFrustumCulling,
+        EnvGlowSprite {
+            origin,
+            base_size: world_size,
+            base_rgb: [r, g, b],
+            base_alpha: amt,
+            renderfx,
+        },
+    ));
+}
+
+/// Spawns 20 billowing CS 1.6 smoke cloud billboards when a smoke grenade deploys (`sprites/gas_puff_01.spr`, 29.17s).
 pub fn spawn_smoke_cloud(
     commands: &mut Commands,
     origin: Vec3,
@@ -766,15 +975,17 @@ pub fn spawn_smoke_cloud(
 ) {
     let spr_opt =
         sprite_store.get_or_load_sprite("sprites/gas_puff_01.spr", search_paths, images, materials);
-    let template_mats: Vec<Handle<StandardMaterial>> = spr_opt
+    let world_size = spr_opt
         .as_ref()
-        .map_or_else(Vec::new, |s| s.materials.clone());
+        .map_or(320.0, |s| (s.width.max(1) as f32) * 5.0);
+    let tex_handles: Vec<Handle<Image>> = spr_opt.as_ref().map_or_else(Vec::new, |s| {
+        s.materials
+            .iter()
+            .filter_map(|h| materials.get(h).and_then(|m| m.base_color_texture.clone()))
+            .collect()
+    });
 
-    let tex_handle = template_mats
-        .first()
-        .and_then(|h| materials.get(h).and_then(|m| m.base_color_texture.clone()));
-
-    let mesh = sprite_store.get_or_create_smoke_cloud_mesh(meshes);
+    let mesh = sprite_store.get_or_create_unit_quad(meshes);
     let mut seed = origin.x.to_bits()
         ^ origin.y.to_bits().rotate_left(13)
         ^ origin.z.to_bits().rotate_left(25);
@@ -786,60 +997,65 @@ pub fn spawn_smoke_cloud(
     };
 
     // CS 1.6 EV_CreateSmoke 1:1 parity:
-    // 20 billowing animated clouds clustered in [-100, 100] at origin.z + 30,
-    // gentle drift ([-5, 5] u/s), 15s hold at full opacity, then 14s smooth fade out (29s total).
+    // 20 flat-level clouds spread across [-100, 100] at origin.y + 30.0,
+    // horizontal constant drift ([-5, 5] u/s, 0 vertical), scale 5.0 (320x320),
+    // renderamt 255 (1.0), RGB (210..230)/255, looping all frames of gas_puff_01.spr,
+    // 15s hold at peak density, then 255/18 = 14.17s linear fade out.
     for i in 0..20 {
         let offset = if i == 0 {
             Vec3::new(0.0, 30.0, 0.0)
         } else {
-            Vec3::new(
-                rand_unit() * 100.0,
-                30.0 + (i % 5) as f32 * 8.0 + rand_unit() * 6.0,
-                rand_unit() * 100.0,
-            )
+            Vec3::new(rand_unit() * 100.0, 30.0, rand_unit() * 100.0)
         };
-        let drift_vel = Vec3::new(
-            rand_unit() * 5.0,
-            1.2 + rand_unit() * 1.5,
-            rand_unit() * 5.0,
-        );
+        let drift_vel = Vec3::new(rand_unit() * 5.0, 0.0, rand_unit() * 5.0);
         let gray = (210.0 + (i % 5) as f32 * 5.0) / 255.0;
-        let cloud_mat = materials.add(StandardMaterial {
-            base_color: Color::srgba(gray, gray, gray, 0.92),
-            base_color_texture: tex_handle.clone(),
-            alpha_mode: AlphaMode::Blend,
-            unlit: true,
-            cull_mode: None,
-            ..default()
-        });
+        let base_alpha = 1.0;
 
-        let anim_mats = if template_mats.len() > 1 {
-            template_mats.clone()
+        let mut cloud_mats = Vec::with_capacity(tex_handles.len().max(1));
+        if tex_handles.is_empty() {
+            cloud_mats.push(materials.add(StandardMaterial {
+                base_color: Color::srgba(gray, gray, gray, base_alpha),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                cull_mode: None,
+                ..default()
+            }));
         } else {
-            vec![cloud_mat.clone()]
-        };
+            for tex in &tex_handles {
+                cloud_mats.push(materials.add(StandardMaterial {
+                    base_color: Color::srgba(gray, gray, gray, base_alpha),
+                    base_color_texture: Some(tex.clone()),
+                    alpha_mode: AlphaMode::Blend,
+                    unlit: true,
+                    cull_mode: None,
+                    ..default()
+                }));
+            }
+        }
+        let first_mat = cloud_mats[0].clone();
 
         commands.spawn((
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(cloud_mat),
-            Transform::from_translation(origin + offset).with_scale(Vec3::splat(0.65)),
+            MeshMaterial3d(first_mat),
+            OwnedParticleMaterials(cloud_mats.clone()),
+            Transform::from_translation(origin + offset).with_scale(Vec3::splat(world_size)),
             bevy::render::view::NoFrustumCulling,
             SmokeBillboardParticle {
                 velocity: drift_vel,
                 lifetime: 0.0,
-                max_lifetime: 29.0,
+                max_lifetime: 29.17,
                 hold_fade_at: 15.0,
-                start_scale: 0.65,
-                end_scale: 1.45,
-                grow_duration: 2.2,
+                start_scale: world_size,
+                end_scale: world_size,
+                grow_duration: 0.0,
                 base_rgb: [gray, gray, gray],
-                base_alpha: 0.92,
+                base_alpha,
             },
             AnimatedSprite {
-                materials: anim_mats,
-                current_frame: (i * 3) % template_mats.len().max(1),
+                materials: cloud_mats,
+                current_frame: 0,
                 timer: 0.0,
-                frame_duration: 1.0 / 18.0,
+                frame_duration: 0.1,
                 is_looping: true,
             },
         ));
@@ -1010,7 +1226,7 @@ pub fn spawn_wall_sparks(
     }
 }
 
-/// Spawns an authentic black scorch crater decal from `decals.wad` (`{scorch1`..`{scorch3`).
+/// Spawns an authentic black scorch crater decal from `decals.wad` (`{scorch1..2`, 96x96).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_scorch_decal(
     commands: &mut Commands,
@@ -1022,13 +1238,56 @@ pub fn spawn_scorch_decal(
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
 ) {
-    let scorch_num = ((hit_pos.x.abs() * 7.0 + hit_pos.z.abs() * 13.0) as usize % 3) + 1;
+    spawn_scorch_decal_clipped(
+        commands,
+        hit_pos,
+        surface_normal,
+        None,
+        sprite_store,
+        search_paths,
+        images,
+        materials,
+        meshes,
+    );
+}
+
+/// Spawns an authentic 96x96 `{scorch1..2` crater decal, clipped cleanly to BSP geometry when `decal_faces` is provided.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_scorch_decal_clipped(
+    commands: &mut Commands,
+    hit_pos: Vec3,
+    surface_normal: Vec3,
+    decal_faces: Option<&LevelDecalSurfaceIndex>,
+    sprite_store: &mut SpriteStore,
+    search_paths: &GameSearchPaths,
+    images: &mut ResMut<Assets<Image>>,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    meshes: &mut ResMut<Assets<Mesh>>,
+) {
+    const SCORCH_SIZE: f32 = 96.0;
+    let scorch_num = ((hit_pos.x.abs() * 7.0 + hit_pos.z.abs() * 13.0) as usize % 2) + 1;
     let decal_name = format!("{{scorch{scorch_num}");
 
     let Some(mat) = sprite_store.get_or_load_decal(&decal_name, search_paths, images, materials)
     else {
         return;
     };
+    if let Some(index) = decal_faces
+        && spawn_clipped_decal_on_index(
+            commands,
+            hit_pos,
+            surface_normal,
+            SCORCH_SIZE,
+            &mat,
+            None,
+            0,
+            index,
+            sprite_store,
+            meshes,
+        )
+    {
+        return;
+    }
 
     let quad = sprite_store.get_or_create_unit_quad(meshes);
     let decal_pos = hit_pos + surface_normal * 0.06;
@@ -1047,7 +1306,7 @@ pub fn spawn_scorch_decal(
         MeshMaterial3d(mat),
         Transform::from_translation(decal_pos)
             .with_rotation(rot)
-            .with_scale(Vec3::splat(112.0)),
+            .with_scale(Vec3::splat(SCORCH_SIZE)),
         BulletHoleDecal {
             position: decal_pos,
             normal: surface_normal,
@@ -1299,7 +1558,14 @@ fn spawn_clipped_decal_on_index(
         }
         let signed_dist = local_hit.dot(face.normal) - face.plane_dist;
         let plane_delta = signed_dist.abs();
-        if (ndot > 0.7 && plane_delta > 1.5) || plane_delta >= half {
+        let is_coplanar = ndot > 0.7;
+        if is_coplanar {
+            if plane_delta > 1.5 {
+                continue;
+            }
+        } else if !sprite_store.corner_wrap_enabled
+            || plane_delta > sprite_store.corner_wrap_dist.min(half)
+        {
             continue;
         }
 
@@ -1464,15 +1730,17 @@ pub fn update_animated_sprites_system(
         return;
     }
 
-    let Ok(cam_t) = camera_query.get_single() else {
-        return;
-    };
-    let cam_forward = cam_t.forward().as_vec3();
+    let cam_forward = camera_query
+        .get_single()
+        .ok()
+        .map(|cam_t| cam_t.forward().as_vec3());
 
     for (entity, mut sprite, mut transform, mut mat, sticky) in &mut query {
         // World billboards face camera; viewmodel-attached muzzle flashes stay aligned with the barrel
-        if sticky.is_none() {
-            transform.rotation = Quat::from_rotation_arc(Vec3::Z, -cam_forward);
+        if sticky.is_none()
+            && let Some(fwd) = cam_forward
+        {
+            transform.rotation = Quat::from_rotation_arc(Vec3::Z, -fwd);
         }
 
         sprite.timer += dt;
@@ -1484,7 +1752,7 @@ pub fn update_animated_sprites_system(
                 if sprite.is_looping {
                     sprite.current_frame = 0;
                 } else {
-                    commands.entity(entity).despawn();
+                    commands.entity(entity).despawn_recursive();
                     continue;
                 }
             }
@@ -1543,9 +1811,12 @@ pub struct DelayedSmokeEffect {
     pub sprite_path: &'static str,
 }
 
-/// Spawns `2..=3` bouncing `CShower` spark emitters matching ReGameDLL `Explode` / `Explode2` / `Explode3`.
+/// Spawns `0..=3` bouncing `CShower` spark emitters matching ReGameDLL `Explode` / `Explode2` / `Explode3`.
 pub fn spawn_spark_shower(commands: &mut Commands, origin: Vec3, normal: Vec3, seed_bits: u32) {
-    let count = 2 + (seed_bits % 2) as usize;
+    let count = (seed_bits & 3) as usize;
+    if count == 0 {
+        return;
+    }
     let n = if normal.length_squared() > 0.1 {
         normal.normalize()
     } else {
@@ -1577,7 +1848,58 @@ pub fn spawn_spark_shower(commands: &mut Commands, origin: Vec3, normal: Vec3, s
     }
 }
 
-/// Schedules a delayed `sprites/steam1.spr` post-explosion smoke cloud.
+/// Spawns GoldSrc `UTIL_Bubbles` (`sprites/bubble.spr`) inside a `±64u` underwater blast box.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_underwater_bubbles(
+    commands: &mut Commands,
+    origin: Vec3,
+    count: usize,
+    sprite_store: &mut SpriteStore,
+    search_paths: &GameSearchPaths,
+    images: &mut ResMut<Assets<Image>>,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    meshes: &mut ResMut<Assets<Mesh>>,
+) {
+    let Some(spr) =
+        sprite_store.get_or_load_sprite("sprites/bubble.spr", search_paths, images, materials)
+    else {
+        return;
+    };
+    let Some(first_mat) = spr.materials.first().cloned() else {
+        return;
+    };
+    let quad = sprite_store.get_or_create_unit_quad(meshes);
+    let w = (spr.width.max(1) as f32) * 0.6;
+    let h = (spr.height.max(1) as f32) * 0.6;
+    let mut s =
+        origin.x.to_bits() ^ origin.y.to_bits().rotate_left(9) ^ origin.z.to_bits().rotate_left(17);
+    let mut rand_unit = || -> f32 {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        (((s & 0xFFFF) as f32) / 65536.0) * 2.0 - 1.0
+    };
+    for _ in 0..count {
+        let off = Vec3::new(rand_unit() * 64.0, rand_unit() * 32.0, rand_unit() * 64.0);
+        let speed = 60.0 + (rand_unit() + 1.0) * 35.0;
+        commands.spawn((
+            Mesh3d(quad.clone()),
+            MeshMaterial3d(first_mat.clone()),
+            Transform::from_translation(origin + off).with_scale(Vec3::new(w, h, 1.0)),
+            bevy::render::view::NoFrustumCulling,
+            RisingSmokeSprite { speed },
+            AnimatedSprite {
+                materials: spr.materials.clone(),
+                current_frame: 0,
+                timer: 0.0,
+                frame_duration: 0.12,
+                is_looping: false,
+            },
+        ));
+    }
+}
+
+/// Schedules a delayed `sprites/steam1.spr` post-explosion smoke cloud (`size` = GoldSrc sprite scale).
 pub fn spawn_delayed_smoke(
     commands: &mut Commands,
     origin: Vec3,
@@ -1679,7 +2001,7 @@ pub fn spawn_ledglow_sprite(
     }
 }
 
-/// Spawns continuous small gray-black flowing smoke puffs emitted from a resting smoke canister (`black_smoke1..4.spr`).
+/// Spawns 30-frame additive smoke canister puffs matching CS 1.6 `EV_CS16Client_CreateSmoke` (`black_smoke1..4.spr`).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_black_smoke_puff(
     commands: &mut Commands,
@@ -1694,7 +2016,7 @@ pub fn spawn_black_smoke_puff(
 ) {
     let idx = (variant_idx % 4) + 1;
     let spr_path = format!("sprites/black_smoke{idx}.spr");
-    let tex_handle = sprite_store
+    let Some(spr) = sprite_store
         .get_or_load_sprite(&spr_path, search_paths, images, materials)
         .or_else(|| {
             sprite_store.get_or_load_sprite(
@@ -1704,48 +2026,31 @@ pub fn spawn_black_smoke_puff(
                 materials,
             )
         })
-        .and_then(|s| {
-            s.materials
-                .first()
-                .and_then(|h| materials.get(h).and_then(|m| m.base_color_texture.clone()))
-        });
-    if let Some(tex) = tex_handle {
-        let rad = angle_deg.to_radians();
-        let quad = sprite_store.get_or_create_unit_quad(meshes);
-        let dir = Vec3::new(rad.cos(), 0.25, -rad.sin()).normalize_or_zero();
-        let puff_mat = materials.add(StandardMaterial {
-            base_color: Color::srgba(0.85, 0.85, 0.85, 0.65),
-            base_color_texture: Some(tex),
-            alpha_mode: AlphaMode::Blend,
-            unlit: true,
-            cull_mode: None,
-            ..default()
-        });
-        commands.spawn((
-            Mesh3d(quad),
-            MeshMaterial3d(puff_mat.clone()),
-            Transform::from_translation(origin + dir * 6.0).with_scale(Vec3::splat(72.0 * 0.32)),
-            bevy::render::view::NoFrustumCulling,
-            SmokeBillboardParticle {
-                velocity: dir * 32.0 + Vec3::Y * 14.0,
-                lifetime: 0.0,
-                max_lifetime: 1.9,
-                hold_fade_at: 0.45,
-                start_scale: 0.32,
-                end_scale: 1.20,
-                grow_duration: 1.4,
-                base_rgb: [0.85, 0.85, 0.85],
-                base_alpha: 0.65,
-            },
-            AnimatedSprite {
-                materials: vec![puff_mat],
-                current_frame: 0,
-                timer: 0.0,
-                frame_duration: 2.0,
-                is_looping: false,
-            },
-        ));
-    }
+    else {
+        return;
+    };
+    let Some(first_mat) = spr.materials.first().cloned() else {
+        return;
+    };
+    let rad = angle_deg.to_radians();
+    let quad = sprite_store.get_or_create_unit_quad(meshes);
+    let dir = Vec3::new(rad.cos(), 0.35, -rad.sin()).normalize_or_zero();
+    let w = spr.width.max(1) as f32;
+    let h = spr.height.max(1) as f32;
+    commands.spawn((
+        Mesh3d(quad),
+        MeshMaterial3d(first_mat),
+        Transform::from_translation(origin + dir * 6.0).with_scale(Vec3::new(w, h, 1.0)),
+        bevy::render::view::NoFrustumCulling,
+        RisingSmokeSprite { speed: 60.0 },
+        AnimatedSprite {
+            materials: spr.materials,
+            current_frame: 0,
+            timer: 0.0,
+            frame_duration: 1.0 / 25.0,
+            is_looping: false,
+        },
+    ));
 }
 
 /// Integrates drifting/expanding smoke clouds and nozzle wisps, facing camera with gentle world wall damping.
@@ -1760,6 +2065,8 @@ pub fn update_smoke_particles_system(
         &mut SmokeBillboardParticle,
         &mut Transform,
         &MeshMaterial3d<StandardMaterial>,
+        Option<&OwnedParticleMaterial>,
+        Option<&OwnedParticleMaterials>,
     )>,
 ) {
     let dt = time.delta_secs();
@@ -1772,9 +2079,17 @@ pub fn update_smoke_particles_system(
         .map_or(Vec3::NEG_Z, |c| c.forward().as_vec3());
     let facing = Quat::from_rotation_arc(Vec3::Z, -cam_forward);
 
-    for (entity, mut p, mut tf, mat_h) in &mut query {
+    for (entity, mut p, mut tf, mat_h, owned_mat, owned_mats) in &mut query {
         p.lifetime += dt;
         if p.lifetime >= p.max_lifetime {
+            if let Some(owned) = owned_mat {
+                materials.remove(&owned.0);
+            }
+            if let Some(owned_list) = owned_mats {
+                for h in &owned_list.0 {
+                    materials.remove(h);
+                }
+            }
             commands.entity(entity).despawn_recursive();
             continue;
         }
@@ -1808,13 +2123,15 @@ pub fn update_smoke_particles_system(
             tf.translation = next_pos;
         }
 
-        // Gentle exponential air drag matching EV_CreateSmoke billowing
-        p.velocity *= (1.0 - 0.18 * dt).max(0.0);
-
-        let grow_t = (p.lifetime / p.grow_duration.max(0.1)).clamp(0.0, 1.0);
-        let smooth_grow = 1.0 - (1.0 - grow_t) * (1.0 - grow_t);
-        let s = p.start_scale + (p.end_scale - p.start_scale) * smooth_grow;
-        tf.scale = Vec3::splat(s);
+        if p.grow_duration > 0.0 {
+            p.velocity *= (1.0 - 0.18 * dt).max(0.0);
+            let grow_t = (p.lifetime / p.grow_duration.max(0.1)).clamp(0.0, 1.0);
+            let smooth_grow = 1.0 - (1.0 - grow_t) * (1.0 - grow_t);
+            let s = p.start_scale + (p.end_scale - p.start_scale) * smooth_grow;
+            tf.scale = Vec3::splat(s);
+        } else {
+            tf.scale = Vec3::splat(p.start_scale);
+        }
 
         let alpha = if p.lifetime <= p.hold_fade_at {
             p.base_alpha
@@ -1823,13 +2140,20 @@ pub fn update_smoke_particles_system(
             let fade_frac = 1.0 - ((p.lifetime - p.hold_fade_at) / fade_span).clamp(0.0, 1.0);
             p.base_alpha * fade_frac
         };
-        if let Some(mat) = materials.get_mut(&mat_h.0) {
-            mat.base_color = Color::srgba(p.base_rgb[0], p.base_rgb[1], p.base_rgb[2], alpha);
+        let target_color = Color::srgba(p.base_rgb[0], p.base_rgb[1], p.base_rgb[2], alpha);
+        if let Some(owned_list) = owned_mats {
+            for h in &owned_list.0 {
+                if let Some(mat) = materials.get_mut(h) {
+                    mat.base_color = target_color;
+                }
+            }
+        } else if let Some(mat) = materials.get_mut(&mat_h.0) {
+            mat.base_color = target_color;
         }
     }
 }
 
-/// Updates `SparkShowerParticle` emitters, bouncing along surfaces and emitting golden sparks every 0.1s.
+/// Updates `SparkShowerParticle` emitters, bouncing along surfaces and emitting 8 golden sparks every 0.1s.
 #[allow(clippy::too_many_arguments)]
 pub fn update_spark_showers_system(
     mut commands: Commands,
@@ -1869,7 +2193,7 @@ pub fn update_spark_showers_system(
                 shower.pos = shower.pos + (next_pos - shower.pos) * tr.fraction + n * 1.5;
                 let vn = shower.velocity.dot(n);
                 if vn < 0.0 {
-                    shower.velocity = (shower.velocity - n * (1.5 * vn)) * 0.6;
+                    shower.velocity -= n * (1.1 * vn);
                 }
             } else {
                 shower.pos = next_pos;
@@ -1880,7 +2204,7 @@ pub fn update_spark_showers_system(
 
         shower.emit_timer -= dt;
         if shower.emit_timer <= 0.0 {
-            shower.emit_timer = 0.05;
+            shower.emit_timer = 0.1;
             let streak_mesh = sprite_store.get_or_create_spark_streak_mesh(&mut meshes);
             let mat = if let Some(ref h) = sprite_store.spark_mat_amber {
                 h.clone()
@@ -1897,7 +2221,7 @@ pub fn update_spark_showers_system(
                 h
             };
             let mut seed = shower.pos.x.to_bits() ^ shower.lifetime.to_bits().rotate_left(7);
-            for _ in 0..6 {
+            for _ in 0..8 {
                 seed ^= seed << 13;
                 seed ^= seed >> 17;
                 seed ^= seed << 5;
@@ -1925,7 +2249,7 @@ pub fn update_spark_showers_system(
     }
 }
 
-/// Spawns scheduled `steam1.spr` post-explosion smoke clouds when their delay expires.
+/// Spawns scheduled `steam1.spr` post-explosion smoke clouds when their delay expires (`R_Sprite_Smoke` +30 u/s rise).
 #[allow(clippy::too_many_arguments)]
 pub fn update_delayed_smokes_system(
     mut commands: Commands,
@@ -1952,12 +2276,15 @@ pub fn update_delayed_smokes_system(
             ) && let Some(first_mat) = spr.materials.first().cloned()
             {
                 let quad = sprite_store.get_or_create_unit_quad(&mut meshes);
+                let w = (spr.width.max(1) as f32) * eff.size;
+                let h = (spr.height.max(1) as f32) * eff.size;
                 commands.spawn((
                     Mesh3d(quad),
                     MeshMaterial3d(first_mat),
-                    Transform::from_translation(eff.origin + Vec3::Y * (eff.size * 0.25))
-                        .with_scale(Vec3::splat(eff.size)),
+                    Transform::from_translation(eff.origin + Vec3::Y * 20.0)
+                        .with_scale(Vec3::new(w, h, 1.0)),
                     bevy::render::view::NoFrustumCulling,
+                    RisingSmokeSprite { speed: 30.0 },
                     AnimatedSprite {
                         materials: spr.materials,
                         current_frame: 0,
@@ -1983,25 +2310,23 @@ pub fn update_bullet_decals_system(
     if dt <= 0.0 {
         return;
     }
-    let mut total_count = 0;
-    let mut oldest_entity: Option<(Entity, BulletHoleDecal)> = None;
-    let mut max_lifetime_so_far = -1.0f32;
+    let mut surviving: Vec<(Entity, BulletHoleDecal)> = Vec::new();
 
     for (entity, mut decal) in &mut query {
-        total_count += 1;
         decal.lifetime += dt;
         if decal.lifetime >= decal.max_lifetime {
             despawn_decal_entity(&mut commands, meshes.as_deref_mut(), entity, &decal);
-        } else if decal.lifetime > max_lifetime_so_far {
-            max_lifetime_so_far = decal.lifetime;
-            oldest_entity = Some((entity, decal.clone()));
+        } else {
+            surviving.push((entity, decal.clone()));
         }
     }
 
-    if total_count > 128
-        && let Some((oldest, oldest_decal)) = oldest_entity
-    {
-        despawn_decal_entity(&mut commands, meshes.as_deref_mut(), oldest, &oldest_decal);
+    if surviving.len() > 128 {
+        surviving.sort_by(|a, b| b.1.lifetime.total_cmp(&a.1.lifetime));
+        let excess = surviving.len() - 128;
+        for (ent, decal) in surviving.into_iter().take(excess) {
+            despawn_decal_entity(&mut commands, meshes.as_deref_mut(), ent, &decal);
+        }
     }
 }
 
@@ -2079,7 +2404,7 @@ pub fn update_flicker_particles_system(
     }
 }
 
-/// Spawns 15 yellow/amber flickering particles falling under heavy gravity matching canonical `R_FlickerParticles`.
+/// Spawns 30 yellow/amber flickering particles matching 2x GoldSrc `R_Explosion` -> `R_FlickerParticles` (`pt_blob2`).
 pub fn spawn_flicker_particles(
     commands: &mut Commands,
     origin: Vec3,
@@ -2095,7 +2420,7 @@ pub fn spawn_flicker_particles(
         LinearRgba::rgb(4.0, 3.2, 0.6),
     );
     let mut seed = origin.x.to_bits() ^ origin.z.to_bits().rotate_left(11);
-    for _ in 0..15 {
+    for _ in 0..30 {
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
@@ -2116,7 +2441,7 @@ pub fn spawn_flicker_particles(
             FlickerParticle {
                 velocity: Vec3::new(vx, vy, vz),
                 lifetime: 0.0,
-                max_lifetime: 1.8 + ry * 0.4,
+                max_lifetime: 2.0,
             },
         ));
     }
@@ -2421,28 +2746,100 @@ pub fn update_weather_rain_system(
     rain_store.rng_seed = seed;
 }
 
+/// Orients `kRenderGlow` halos (`env_glow`) toward camera, runs `EV_VisTraceLine` occlusion checks,
+/// and applies `R_SpriteGlowBlend` distance scaling unless `kRenderFxNoDissipation` (14) is set.
+#[allow(clippy::type_complexity)]
+pub fn update_env_glows_system(
+    camera_query: Query<&GlobalTransform, (With<Camera3d>, With<crate::player::PlayerController>)>,
+    collision_res: Option<Res<crate::player::LevelCollisionResource>>,
+    mut glow_materials: ResMut<Assets<GlowMaterial>>,
+    mut query: Query<(
+        &EnvGlowSprite,
+        &mut Transform,
+        &mut Visibility,
+        &MeshMaterial3d<GlowMaterial>,
+    )>,
+) {
+    let Ok(cam_t) = camera_query.get_single() else {
+        return;
+    };
+    let cam_pos = cam_t.translation();
+    let cam_forward = cam_t.forward().as_vec3();
+    let facing = Quat::from_rotation_arc(Vec3::Z, -cam_forward);
+    let col_model = collision_res.as_ref().and_then(|r| r.model.as_ref());
+
+    for (glow, mut tf, mut vis, mat_h) in &mut query {
+        tf.rotation = facing;
+        let dist = glow.origin.distance(cam_pos);
+
+        if let Some(col) = col_model {
+            use goldhub_physics::WorldTrace;
+            let bsp = goldhub_physics::BspWorldCollision::new(col);
+            let tr = bsp.trace_player_hull(
+                [cam_pos.x, -cam_pos.z, cam_pos.y],
+                [glow.origin.x, -glow.origin.z, glow.origin.y],
+                0,
+            );
+            if (1.0 - tr.fraction) * dist > 8.0 {
+                if *vis != Visibility::Hidden {
+                    *vis = Visibility::Hidden;
+                }
+                continue;
+            }
+        }
+
+        if *vis != Visibility::Inherited {
+            *vis = Visibility::Inherited;
+        }
+
+        let (brightness, world_size) = if glow.renderfx == 14 {
+            (1.0, glow.base_size)
+        } else {
+            let b = (19_000.0 / (dist * dist).max(1.0)).clamp(0.05, 1.0);
+            let s = glow.base_size * (dist * (1.0 / 200.0)).max(0.25);
+            (b, s)
+        };
+        tf.scale = Vec3::splat(world_size);
+
+        if let Some(mat) = glow_materials.get_mut(&mat_h.0) {
+            let a = glow.base_alpha * brightness;
+            let r = glow.base_rgb[0] * brightness;
+            let g = glow.base_rgb[1] * brightness;
+            let b = glow.base_rgb[2] * brightness;
+            mat.base.base_color = Color::srgba(r, g, b, a);
+            mat.base.emissive = LinearRgba::new(r, g, b, 1.0);
+        }
+    }
+}
+
 pub struct SpritePlugin;
 
 impl Plugin for SpritePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SpriteStore>();
-        app.init_resource::<WeatherRainStore>();
-        app.add_systems(
-            Update,
-            (
-                update_animated_sprites_system,
-                update_billboard_sprites_system,
-                update_smoke_particles_system,
-                update_spark_streaks_system,
-                update_spark_showers_system,
-                update_delayed_smokes_system,
-                update_rising_smoke_sprites_system,
-                update_wall_puff_particles_system,
-                update_weather_rain_system,
-                update_flicker_particles_system,
-                update_bullet_decals_system,
-            ),
-        );
+        if app.is_plugin_added::<AssetPlugin>() {
+            app.add_plugins(MaterialPlugin::<GlowMaterial>::default());
+        } else {
+            app.init_resource::<Assets<GlowMaterial>>();
+        }
+        app.init_resource::<SpriteStore>()
+            .init_resource::<WeatherRainStore>()
+            .add_systems(
+                Update,
+                (
+                    update_animated_sprites_system,
+                    update_billboard_sprites_system,
+                    update_env_glows_system,
+                    update_smoke_particles_system,
+                    update_spark_streaks_system,
+                    update_spark_showers_system,
+                    update_delayed_smokes_system,
+                    update_rising_smoke_sprites_system,
+                    update_wall_puff_particles_system,
+                    update_weather_rain_system,
+                    update_flicker_particles_system,
+                    update_bullet_decals_system,
+                ),
+            );
     }
 }
 

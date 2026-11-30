@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, Mesh, PrimitiveTopology};
+use bevy::render::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::render::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use goldhub_formats::codecs::legacy::StudioMdlDecoder;
@@ -33,11 +34,21 @@ pub struct StudioModelData {
     pub submeshes: Vec<SubmeshTemplate>,
 }
 
-/// Resource managing loaded Studio Models, shared textures, and materials.
+/// Spawned GPU-skinned submesh entities and joint hierarchy handles for an animated StudioModel.
+#[derive(Debug, Clone, Default)]
+pub struct SpawnedSkinnedModel {
+    pub mesh_entities: Vec<(Entity, usize)>,
+    pub skin_root: Option<Entity>,
+    pub joint_entities: Vec<Entity>,
+}
+
+/// Resource managing loaded Studio Models, shared textures, materials, and immutable GPU meshes.
 #[derive(Resource, Default)]
 pub struct StudioModelStore {
     pub models: HashMap<String, Arc<StudioModelData>>,
     pub static_meshes: HashMap<String, Vec<Handle<Mesh>>>,
+    pub skinned_meshes: HashMap<String, Vec<Handle<Mesh>>>,
+    pub inverse_bindposes: HashMap<usize, Handle<SkinnedMeshInverseBindposes>>,
 }
 
 impl StudioModelStore {
@@ -91,6 +102,124 @@ impl StudioModelStore {
             }
             let child = child_cmd.id();
             commands.entity(parent_entity).add_child(child);
+        }
+    }
+
+    /// Spawns GPU-skinned submesh entities and bone joint children under `parent_entity`,
+    /// sharing immutable rest-pose `Handle<Mesh>` and `SkinnedMeshInverseBindposes` assets
+    /// to avoid Bevy `MeshAllocator` slab leaks caused by `Assets<Mesh>::get_mut`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_skinned_model_submesh_children(
+        &mut self,
+        commands: &mut Commands,
+        parent_entity: Entity,
+        model_data: &StudioModelData,
+        model_key: &str,
+        initial_seq: usize,
+        is_viewmodel: bool,
+        render_layer: Option<usize>,
+        meshes: &mut Assets<Mesh>,
+        bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
+    ) -> SpawnedSkinnedModel {
+        let bone_count = model_data.model.rig.bones.len().max(1);
+        let cache_key = format!(
+            "{}:{}",
+            if is_viewmodel { "vm" } else { "world" },
+            model_key.replace('\\', "/").to_lowercase()
+        );
+        let mesh_handles = self.skinned_meshes.entry(cache_key).or_insert_with(|| {
+            model_data
+                .submeshes
+                .iter()
+                .map(|template| {
+                    create_rest_skinned_mesh_handle(template, bone_count, is_viewmodel, meshes)
+                })
+                .collect()
+        });
+
+        let bindpose_handle = self
+            .inverse_bindposes
+            .entry(bone_count)
+            .or_insert_with(|| bindposes.add(vec![Mat4::IDENTITY; bone_count]))
+            .clone();
+
+        let axis_rot = if is_viewmodel {
+            // Maps GoldSrc (x, y, z) -> Bevy (-y, z, -x) under mirrored ViewModel root
+            Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y))
+        } else {
+            // Maps GoldSrc (x, y, z) -> Bevy (x, z, -y)
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+        };
+        let skin_root = commands
+            .spawn((Transform::from_rotation(axis_rot), Visibility::Inherited))
+            .id();
+        commands.entity(parent_entity).add_child(skin_root);
+
+        let init_mats = model_data
+            .model
+            .rig
+            .sequences
+            .get(initial_seq)
+            .and_then(|s| s.bone_matrices.first());
+
+        let mut joint_entities = Vec::with_capacity(bone_count);
+        for b in 0..bone_count {
+            let local_mat = init_mats
+                .and_then(|mats| mats.get(b))
+                .map(Mat4::from_cols_array)
+                .or_else(|| {
+                    model_data
+                        .model
+                        .rig
+                        .bones
+                        .get(b)
+                        .map(|bd| Mat4::from_cols_array(&bd.local_matrix))
+                })
+                .unwrap_or(Mat4::IDENTITY);
+            let (_, rot, trans) = local_mat.to_scale_rotation_translation();
+            let joint = commands
+                .spawn(Transform::from_rotation(rot).with_translation(trans))
+                .id();
+            commands.entity(skin_root).add_child(joint);
+            joint_entities.push(joint);
+        }
+
+        let mut mesh_entities = Vec::with_capacity(model_data.submeshes.len());
+        for (sub_idx, template) in model_data.submeshes.iter().enumerate() {
+            let mesh_handle = mesh_handles[sub_idx].clone();
+            let initial_vis = if template.submodel_index == 0 {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            let mat = if is_viewmodel {
+                template.material.clone()
+            } else {
+                template.lit_material.clone()
+            };
+            let mut child_cmd = commands.spawn((
+                Mesh3d(mesh_handle),
+                MeshMaterial3d(mat),
+                Transform::IDENTITY,
+                initial_vis,
+                bevy::render::view::NoFrustumCulling,
+                SkinnedMesh {
+                    inverse_bindposes: bindpose_handle.clone(),
+                    joints: joint_entities.clone(),
+                },
+            ));
+            if let Some(layer) = render_layer {
+                child_cmd.insert(bevy::render::view::RenderLayers::layer(layer));
+            }
+            let child = child_cmd.id();
+            commands.entity(parent_entity).add_child(child);
+            mesh_entities.push((child, sub_idx));
+        }
+
+        SpawnedSkinnedModel {
+            mesh_entities,
+            skin_root: Some(skin_root),
+            joint_entities,
         }
     }
     /// Loads or retrieves a cached StudioModel by logical relative path (e.g. "models/v_knife.mdl").
@@ -238,6 +367,56 @@ impl StudioModelStore {
         self.models.insert(normalized_key, Arc::clone(&data));
         Some(data)
     }
+}
+
+/// Builds an immutable GPU-skinned rest-pose `Mesh` in GoldSrc local bone coordinates.
+fn create_rest_skinned_mesh_handle(
+    template: &SubmeshTemplate,
+    bone_count: usize,
+    is_viewmodel: bool,
+    meshes: &mut Assets<Mesh>,
+) -> Handle<Mesh> {
+    let max_bone = bone_count.saturating_sub(1);
+    let mut positions = Vec::with_capacity(template.rest_vertices.len());
+    let mut normals = Vec::with_capacity(template.rest_vertices.len());
+    let mut uvs = Vec::with_capacity(template.rest_vertices.len());
+    let mut joint_indices = Vec::with_capacity(template.rest_vertices.len());
+    let mut joint_weights = Vec::with_capacity(template.rest_vertices.len());
+
+    for v in &template.rest_vertices {
+        positions.push(v.position);
+        normals.push(v.normal);
+        uvs.push(v.uv);
+        let bone_idx = (v.bone_index as usize).min(max_bone) as u16;
+        joint_indices.push([bone_idx, 0, 0, 0]);
+        joint_weights.push([1.0, 0.0, 0.0, 0.0]);
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_JOINT_INDEX,
+        VertexAttributeValues::Uint16x4(joint_indices),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_JOINT_WEIGHT,
+        VertexAttributeValues::Float32x4(joint_weights),
+    );
+    if is_viewmodel {
+        let mut flipped = Vec::with_capacity(template.indices.len());
+        for &[a, b, c] in template.indices.as_chunks::<3>().0 {
+            flipped.extend_from_slice(&[a, c, b]);
+        }
+        mesh.insert_indices(Indices::U32(flipped));
+    } else {
+        mesh.insert_indices(Indices::U32(template.indices.clone()));
+    }
+    meshes.add(mesh)
 }
 
 /// Creates a new GPU Bevy `Mesh` initialized with rest-pose vertices from the template.

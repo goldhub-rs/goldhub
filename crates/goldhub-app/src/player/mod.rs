@@ -51,6 +51,8 @@ pub struct PlayerController {
     pub armor: f32,
     pub has_helmet: bool,
     pub has_defuser: bool,
+    pub has_nvg: bool,
+    pub nvg_on: bool,
     pub is_vip: bool,
     pub money: i32,
     pub team: goldhub_game_cstrike::CsTeam,
@@ -69,7 +71,8 @@ pub struct PlayerController {
     pub anim_shoot_retrigger: bool,
     pub center_hud_msg: String,
     pub center_hud_timer: f32,
-    pub duck_visual_blend: f32,
+    pub view_old_z: f32,
+    pub latched_buttons: u32,
     pub seed_step: u8,
     pub seed_vol: u8,
 }
@@ -88,6 +91,8 @@ impl Default for PlayerController {
             armor: 100.0,
             has_helmet: true,
             has_defuser: false,
+            has_nvg: false,
+            nvg_on: false,
             is_vip: false,
             money: 16000,
             team: goldhub_game_cstrike::CsTeam::Terrorist,
@@ -106,7 +111,8 @@ impl Default for PlayerController {
             anim_shoot_retrigger: false,
             center_hud_msg: String::new(),
             center_hud_timer: 0.0,
-            duck_visual_blend: 0.0,
+            view_old_z: 0.0,
+            latched_buttons: 0,
             seed_step: 0,
             seed_vol: 0,
         }
@@ -126,6 +132,25 @@ impl PlayerController {
         self.center_hud_timer = duration;
     }
 
+    /// Applies CS 1.6 hostage injury/kill cash penalty and center HUD warning (`CHostage::TakeDamage`).
+    pub fn apply_hostage_penalty(&mut self, actual_damage: f32, fatal: bool) {
+        let dmg_i32 = (actual_damage.round() as i32).max(1);
+        let penalty = if fatal {
+            20 * (25 + dmg_i32)
+        } else {
+            20 * dmg_i32
+        };
+        self.money = (self.money - penalty).max(0);
+        self.set_center_message(
+            if fatal {
+                "#Killed_Hostage"
+            } else {
+                "#Injured_Hostage"
+            },
+            3.0,
+        );
+    }
+
     /// Applies flashbang `ScreenFade` parameters matching `CBasePlayer::RadiusFlash` / `PlayerBlind`.
     pub fn apply_flash(&mut self, alpha: f32, fade_time: f32, mut hold_time: f32) {
         let already_holding = self.flash_hold_remaining > 0.0;
@@ -137,16 +162,25 @@ impl PlayerController {
             hold_time += self.flash_hold_remaining;
         }
         if still_blind {
-            let rem_fade = (self.flash_fade_duration - self.flash_fade_elapsed).max(0.0);
-            self.flash_fade_duration = rem_fade.max(fade_time);
-            self.flash_fade_elapsed = 0.0;
-            self.flash_blind_alpha = self.flash_blind_alpha.max(alpha);
+            // ReGameDLL RadiusFlash: ignore weaker flashes (`m_blindFadeTime > fadeTime && m_blindAlpha >= alpha`)
+            if !(self.flash_fade_duration > fade_time && self.flash_blind_alpha >= alpha) {
+                if fade_time > self.flash_fade_duration {
+                    self.flash_fade_duration = fade_time;
+                    self.flash_fade_elapsed = 0.0;
+                }
+                if alpha >= self.flash_blind_alpha {
+                    self.flash_blind_alpha = alpha;
+                }
+                self.flash_hold_remaining = self.flash_hold_remaining.max(hold_time);
+            } else if alpha >= 255.0 && already_holding {
+                self.flash_hold_remaining = hold_time;
+            }
         } else {
             self.flash_fade_duration = fade_time;
             self.flash_fade_elapsed = 0.0;
             self.flash_blind_alpha = alpha;
+            self.flash_hold_remaining = hold_time;
         }
-        self.flash_hold_remaining = hold_time;
     }
 
     /// Evaluates current fullscreen white flash opacity (`0.0..=1.0`) matching GoldSrc `V_FadeAlpha`.
@@ -166,13 +200,14 @@ impl PlayerController {
         (max_alpha * frac).clamp(0.0, 1.0)
     }
 
-    /// Perceptually gamma-calibrated flashbang opacity for sRGB Bevy UI rendering (`current_flash_fraction^1.8`).
+    /// Returns linear flashbang screen-fade alpha (`current_flash_fraction`) matching GoldSrc `V_FadeAlpha`.
     #[must_use]
     pub fn current_flash_render_alpha(&self) -> f32 {
-        self.current_flash_fraction().powf(1.8).clamp(0.0, 1.0)
+        self.current_flash_fraction()
     }
 
-    /// Applies explosive/blast damage with CS 1.6 kevlar attenuation (`ARMOR_RATIO = 0.5`, `ARMOR_BONUS = 0.5`).
+    /// Applies explosive/blast damage with CS 1.6 kevlar attenuation (`player.cpp:990-1019`:
+    /// `ARMOR_RATIO = 0.5`, `ARMOR_BONUS = 0.5`, `flDamage -= armorvalue` when depleted).
     pub fn apply_blast_damage(&mut self, damage: f32) {
         if damage < 1.0 {
             return;
@@ -182,7 +217,7 @@ impl PlayerController {
             let fl_new = dmg * 0.5;
             let fl_armor = (dmg - fl_new) * 0.5;
             if fl_armor > self.armor {
-                dmg -= self.armor / 0.5;
+                dmg -= self.armor;
                 self.armor = 0.0;
             } else {
                 self.armor = (self.armor - fl_armor).max(0.0);
@@ -531,12 +566,27 @@ fn setup_speedometer_hud(mut commands: Commands) {
 
 fn update_speedometer_system(
     player_query: Query<&PlayerController>,
-    mut text_query: Query<&mut Text, With<SpeedometerText>>,
+    font_res: Option<Res<crate::hud::text_channels::HudFontResources>>,
+    mut text_query: Query<(&mut Text, &mut TextFont, &InheritedVisibility), With<SpeedometerText>>,
 ) {
     if let Ok(player) = player_query.get_single() {
         let spd = player.sim.current.horizontal_speed();
-        for mut text in &mut text_query {
-            **text = format!("spd: {spd:.2} u/s");
+        let engine_font = font_res.as_ref().map(|f| f.engine_font.clone());
+        for (mut text, mut font, vis) in &mut text_query {
+            if let Some(ref ef) = engine_font
+                && font.font != *ef
+            {
+                font.font = ef.clone();
+                font.font_size = 13.5;
+                font.font_smoothing = bevy::text::FontSmoothing::None;
+            }
+            if !vis.get() {
+                continue;
+            }
+            let next = format!("spd: {spd:.2} u/s");
+            if **text != next {
+                **text = next;
+            }
         }
     }
 }
@@ -767,8 +817,14 @@ pub fn player_movement_system(
             if keyboard.pressed(KeyCode::Space) {
                 buttons |= IN_JUMP;
             }
+            if keyboard.just_pressed(KeyCode::Space) {
+                player.latched_buttons |= IN_JUMP;
+            }
             if keyboard.pressed(KeyCode::ControlLeft) || keyboard.pressed(KeyCode::KeyC) {
                 buttons |= IN_DUCK;
+            }
+            if keyboard.just_pressed(KeyCode::ControlLeft) || keyboard.just_pressed(KeyCode::KeyC) {
+                player.latched_buttons |= IN_DUCK;
             }
             if keyboard.pressed(KeyCode::ShiftLeft) || keyboard.pressed(KeyCode::ShiftRight) {
                 buttons |= IN_SPEED;
@@ -776,6 +832,13 @@ pub fn player_movement_system(
             if keyboard.pressed(KeyCode::KeyE) {
                 buttons |= IN_USE;
             }
+        }
+
+        // Preserve sub-frame 1-tick pulses (duck/jump taps) when render FPS > 128 Hz
+        let will_tick = (player.sim.accumulator + dt.min(player.sim.dt * 8.0)) >= player.sim.dt;
+        if will_tick {
+            buttons |= player.latched_buttons;
+            player.latched_buttons = 0;
         }
 
         let cmd = PlayerCmd {
@@ -826,11 +889,21 @@ pub fn player_movement_system(
             }
         }
 
-        // 5. Interpolate origin & view height for smooth sub-frame rendering
+        // 5. Interpolate origin & view height for smooth sub-frame rendering, then apply GoldSrc `oldz`
+        // stair-step / post-duck rise smoothing (150 u/s strictly when grounded, preserving instant `dd`!)
         let (gs_pos, view_h) = player.sim.interpolate_for_render();
+        let sim_z = gs_pos[2];
+        let rise_delta = sim_z - player.view_old_z;
+        if player.sim.current.on_ground && rise_delta > 0.0 && rise_delta <= 20.0 {
+            player.view_old_z = (player.view_old_z + dt * 150.0)
+                .min(sim_z)
+                .max(sim_z - 18.0);
+        } else {
+            player.view_old_z = sim_z;
+        }
 
         // 6. Coordinate system transformation from GoldSrc (Z-up) to Bevy (Y-up)
-        let eye_pos = Vec3::new(gs_pos[0], gs_pos[2] + view_h, -gs_pos[1]);
+        let eye_pos = Vec3::new(gs_pos[0], player.view_old_z + view_h, -gs_pos[1]);
         let (recoil_pitch, recoil_yaw) = recoil.map_or((0.0, 0.0), |r| {
             (r.punch_pitch.to_radians(), r.punch_yaw.to_radians())
         });
@@ -952,9 +1025,11 @@ fn controller_toggle_system(
                 // Convert back from Bevy coordinates to GoldSrc coordinates
                 let gs_x = transform.translation.x;
                 let gs_y = -transform.translation.z;
-                let gs_z = transform.translation.y - 17.0;
+                let gs_z = transform.translation.y - player.sim.current.view_height;
                 player.sim.current.origin = [gs_x, gs_y, gs_z];
                 player.sim.previous.origin = [gs_x, gs_y, gs_z];
+                player.view_old_z = gs_z;
+                player.latched_buttons = 0;
                 // Seamlessly transfer spectator flight inertia into player simulation velocity
                 // Bevy X = GS X, Bevy Y = GS Z, Bevy Z = -GS Y
                 let gs_vx = spec.velocity.x;
@@ -1093,7 +1168,7 @@ pub fn handle_round_reset_player_system(
         player.screen_shake_amp = 0.0;
         player.anim_shoot_timer = 0.0;
         player.anim_shoot_retrigger = false;
-        player.duck_visual_blend = 0.0;
+        player.latched_buttons = 0;
         player.has_defuser = player.team == goldhub_game_cstrike::CsTeam::CounterTerrorist;
         if let Some(ref lump) = entities_lump
             && let Some((gs_origin, gs_angle)) = parse_player_spawn_for_team(&lump.0, player.team)
@@ -1105,6 +1180,13 @@ pub fn handle_round_reset_player_system(
             player.sim.previous.velocity = [0.0; 3];
             player.sim.current.is_ducking = false;
             player.sim.current.in_duck = false;
+            player.sim.current.duck_time_ms = 0.0;
+            player.sim.current.view_height = goldhub_physics::constants::VEC_VIEW_STANDING;
+            player.sim.previous.is_ducking = false;
+            player.sim.previous.in_duck = false;
+            player.sim.previous.duck_time_ms = 0.0;
+            player.sim.previous.view_height = goldhub_physics::constants::VEC_VIEW_STANDING;
+            player.view_old_z = origin[2];
             player.yaw = (gs_angle - 90.0).to_radians();
             player.pitch = 0.0;
         }
@@ -1136,6 +1218,7 @@ fn spawn_player_character_model_system(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
     if !player_model_query.is_empty() {
         return;
@@ -1166,17 +1249,19 @@ fn spawn_player_character_model_system(
         ))
         .id();
 
-    let mesh_children = crate::studio::store::spawn_model_submesh_children(
+    let spawned = model_store.spawn_skinned_model_submesh_children(
         &mut commands,
         parent,
         &model_data,
+        model_path,
         1,
         false,
         Some(2),
         &mut meshes,
+        &mut bindposes,
     );
 
-    anim_component.mesh_entities = mesh_children;
+    anim_component.apply_spawned_skin(spawned);
     commands.entity(parent).insert(anim_component);
     tracing::info!(
         model_path,
@@ -1189,7 +1274,9 @@ fn spawn_player_character_model_system(
 pub struct PlayerThirdPersonWeapon {
     pub current_weapon_id: Option<crate::combat::WeaponId>,
     pub model_id: String,
-    pub mesh_entities: Vec<(Entity, Handle<Mesh>, usize)>,
+    pub mesh_entities: Vec<(Entity, usize)>,
+    pub skin_root: Option<Entity>,
+    pub joint_entities: Vec<Entity>,
 }
 
 fn resolve_player_upper_body_sequence(
@@ -1246,6 +1333,10 @@ fn resolve_player_upper_body_sequence(
 
     let target_seq_name = format!("{action_prefix}_{anim_ext}");
     let fallback_seq_name = format!("{fallback_prefix}_{anim_ext}");
+    let alt_target_seq_name =
+        (anim_ext == "dualpistols").then(|| format!("{action_prefix}_dualpistols_1"));
+    let alt_fallback_seq_name =
+        (anim_ext == "dualpistols").then(|| format!("{fallback_prefix}_dualpistols_1"));
 
     let (seq_idx, seq_fps) = model_store
         .models
@@ -1256,8 +1347,18 @@ fn resolve_player_upper_body_sequence(
                 .iter()
                 .position(|s| s.name.eq_ignore_ascii_case(&target_seq_name))
                 .or_else(|| {
+                    alt_target_seq_name
+                        .as_ref()
+                        .and_then(|alt| seqs.iter().position(|s| s.name.eq_ignore_ascii_case(alt)))
+                })
+                .or_else(|| {
                     seqs.iter()
                         .position(|s| s.name.eq_ignore_ascii_case(&fallback_seq_name))
+                })
+                .or_else(|| {
+                    alt_fallback_seq_name
+                        .as_ref()
+                        .and_then(|alt| seqs.iter().position(|s| s.name.eq_ignore_ascii_case(alt)))
                 })
                 .or_else(|| {
                     seqs.iter()
@@ -1273,7 +1374,6 @@ fn resolve_player_upper_body_sequence(
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn update_player_character_model_system(
     mut commands: Commands,
-    time: Res<Time>,
     mode: Res<CameraControlMode>,
     perspective: Res<CameraPerspective>,
     mut player_query: Query<(
@@ -1286,6 +1386,7 @@ fn update_player_character_model_system(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>,
     mut model_query: Query<
         (
             Entity,
@@ -1304,7 +1405,6 @@ fn update_player_character_model_system(
     else {
         return;
     };
-    let dt = time.delta_secs();
 
     // Hot-swap player skin (terror.mdl <-> urban.mdl) when team changes (F6)
     let desired_model = player_model_for_team(player.team);
@@ -1314,21 +1414,20 @@ fn update_player_character_model_system(
         && let Some(model_data) =
             model_store.get_or_load(desired_model, paths, &mut images, &mut materials)
     {
-        for &(child, ref mesh_handle, _) in &anim.mesh_entities {
-            meshes.remove(mesh_handle);
-            commands.entity(child).despawn_recursive();
-        }
-        let mesh_children = crate::studio::store::spawn_model_submesh_children(
+        anim.despawn_skinned_children(&mut commands);
+        let spawned = model_store.spawn_skinned_model_submesh_children(
             &mut commands,
             parent_entity,
             &model_data,
+            desired_model,
             1,
             false,
             Some(2),
             &mut meshes,
+            &mut bindposes,
         );
         anim.model_id.clone_from(&desired_norm);
-        anim.mesh_entities = mesh_children;
+        anim.apply_spawned_skin(spawned);
         anim.current_bone_transforms.clear();
         anim.prev_bone_transforms.clear();
         anim.blend_timer = 0.0;
@@ -1341,8 +1440,8 @@ fn update_player_character_model_system(
         return;
     }
 
-    let (gs_pos, _) = player.sim.interpolate_for_render();
-    let mut base_origin = Vec3::new(gs_pos[0], gs_pos[2], -gs_pos[1]);
+    let gs_pos = player.sim.interpolate_third_person_origin();
+    let base_origin = Vec3::new(gs_pos[0], gs_pos[2], -gs_pos[1]);
 
     // Align StudioModel rest pose (+X) to Bevy camera forward (-Z)
     transform.rotation = Quat::from_rotation_y(player.yaw + std::f32::consts::FRAC_PI_2);
@@ -1361,19 +1460,9 @@ fn update_player_character_model_system(
     anim.blending = [128, pitch_blend];
 
     let on_ground = player.sim.current.on_ground;
-    let is_crouching = player.sim.current.is_ducking || player.sim.current.in_duck;
-    if is_crouching {
-        player.duck_visual_blend = (player.duck_visual_blend + dt / 0.2).min(1.0);
-    } else {
-        player.duck_visual_blend = (player.duck_visual_blend - dt / 0.2).max(0.0);
-    }
-    // Keep 3rd-person feet planted flush on the floor during both 0.4s duck wind-down and 0.2s uncrouch SLERP
-    if on_ground
-        && ((player.sim.current.in_duck && !player.sim.current.is_ducking)
-            || (!is_crouching && player.sim.current.unduck_time_ms > 0.0))
-    {
-        base_origin.y -= 18.0 * player.duck_visual_blend;
-    }
+    // Authentic ReGameDLL / GoldSrc parity: 3rd-person crouch animations strictly follow FL_DUCKING
+    // (`is_ducking`) so feet match the active hull (-18 vs -36) with zero origin pop or shake on Ctrl taps.
+    let is_crouching = player.sim.current.is_ducking;
     let speed = player.sim.current.horizontal_speed();
 
     // 1. Lower-body locomotion gait sequence (idle1 / crouch_idle / walk / run / crouchrun / jump)
@@ -1383,10 +1472,10 @@ fn update_player_character_model_system(
         } else {
             (6, 30.0) // jump
         }
-    } else if speed > 10.0 {
+    } else if speed > 1.0 {
         if is_crouching {
             (5, 30.0) // crouchrun
-        } else if speed > 150.0 {
+        } else if speed > 135.0 {
             (4, 60.0) // run
         } else {
             (3, 30.0) // walk
@@ -1431,7 +1520,7 @@ fn update_player_character_model_system(
     };
     if let Some(model_data) = model_store.models.get(&desired_norm) {
         let active_sub = usize::from(show_backpack);
-        for &(child, _, submesh_idx) in &anim.mesh_entities {
+        for &(child, submesh_idx) in &anim.mesh_entities {
             if let Some(tpl) = model_data.submeshes.get(submesh_idx)
                 && tpl.body_part_name.eq_ignore_ascii_case("backpack")
                 && let Ok(mut vis) = submesh_vis_query.get_mut(child)
@@ -1476,6 +1565,8 @@ fn update_third_person_weapon_system(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    mut joint_transforms: Query<&mut Transform>,
 ) {
     let Ok(active_weapon) = player_query.get_single() else {
         return;
@@ -1505,38 +1596,39 @@ fn update_third_person_weapon_system(
 
     // 2. Check if weapon model needs switching
     if weapon_data.current_weapon_id != Some(current_id) {
-        for &(child, ref mesh_handle, _) in &weapon_data.mesh_entities {
-            meshes.remove(mesh_handle);
+        for (child, _) in weapon_data.mesh_entities.drain(..) {
             commands.entity(child).despawn_recursive();
         }
-        weapon_data.mesh_entities.clear();
+        if let Some(root) = weapon_data.skin_root.take() {
+            commands.entity(root).despawn_recursive();
+        }
+        weapon_data.joint_entities.clear();
         weapon_data.current_weapon_id = Some(current_id);
         weapon_data.model_id = def.p_model.to_string();
 
         if let Some(model_data) =
             model_store.get_or_load(def.p_model, paths, &mut images, &mut materials)
         {
-            weapon_data.mesh_entities = crate::studio::store::spawn_model_submesh_children(
+            let spawned = model_store.spawn_skinned_model_submesh_children(
                 &mut commands,
                 parent_entity,
                 &model_data,
+                def.p_model,
                 0,
                 false,
                 Some(2),
                 &mut meshes,
+                &mut bindposes,
             );
+            weapon_data.mesh_entities = spawned.mesh_entities;
+            weapon_data.skin_root = spawned.skin_root;
+            weapon_data.joint_entities = spawned.joint_entities;
         }
     }
 
     // 3. Update visibility and bone-name attachment against active player model (terror.mdl / urban.mdl)
     let is_tp = *perspective == CameraPerspective::ThirdPerson;
-    let player_model_norm = player_anim.model_id.replace('\\', "/").to_lowercase();
-    let player_bones = model_store
-        .models
-        .get(&player_model_norm)
-        .map(|m| &m.model.rig.bones);
-
-    for &(child, ref mesh_handle, submesh_idx) in &weapon_data.mesh_entities {
+    for &(child, _) in &weapon_data.mesh_entities {
         if let Ok(mut vis) = visibility_query.get_mut(child) {
             let target_vis = if is_tp {
                 Visibility::Inherited
@@ -1547,73 +1639,57 @@ fn update_third_person_weapon_system(
                 *vis = target_vis;
             }
         }
+    }
 
-        if !is_tp {
-            continue;
+    if !is_tp {
+        return;
+    }
+
+    let player_model_norm = player_anim.model_id.replace('\\', "/").to_lowercase();
+    let player_bones = model_store
+        .models
+        .get(&player_model_norm)
+        .map(|m| &m.model.rig.bones);
+
+    let normalized_id = def.p_model.replace('\\', "/").to_lowercase();
+    let Some(p_model_data) = model_store.models.get(&normalized_id) else {
+        return;
+    };
+
+    let char_bones = &player_anim.current_bone_transforms;
+    if char_bones.is_empty() {
+        return;
+    }
+
+    let p_bones = &p_model_data.model.rig.bones;
+    let mut merged_matrices = Vec::with_capacity(p_bones.len());
+    for b in p_bones {
+        let matched_mat = player_bones.and_then(|pb_list| {
+            pb_list
+                .iter()
+                .position(|pb| pb.name.eq_ignore_ascii_case(&b.name))
+                .and_then(|idx| char_bones.get(idx).copied())
+        });
+
+        if let Some(m) = matched_mat {
+            merged_matrices.push(m);
+        } else if b.parent_index >= 0 && (b.parent_index as usize) < merged_matrices.len() {
+            let parent_m = merged_matrices[b.parent_index as usize];
+            let local_m = Mat4::from_cols_array(&b.local_matrix);
+            merged_matrices.push(parent_m * local_m);
+        } else {
+            merged_matrices.push(Mat4::from_cols_array(&b.local_matrix));
         }
+    }
 
-        let normalized_id = def.p_model.replace('\\', "/").to_lowercase();
-        let Some(p_model_data) = model_store.models.get(&normalized_id) else {
-            continue;
-        };
-
-        let char_bones = &player_anim.current_bone_transforms;
-        if char_bones.is_empty() {
-            continue;
-        }
-
-        let p_bones = &p_model_data.model.rig.bones;
-        let mut merged_matrices = Vec::with_capacity(p_bones.len());
-        for b in p_bones {
-            let matched_mat = player_bones.and_then(|pb_list| {
-                pb_list
-                    .iter()
-                    .position(|pb| pb.name.eq_ignore_ascii_case(&b.name))
-                    .and_then(|idx| char_bones.get(idx).copied())
-            });
-
-            if let Some(m) = matched_mat {
-                merged_matrices.push(m);
-            } else if b.parent_index >= 0 && (b.parent_index as usize) < merged_matrices.len() {
-                let parent_m = merged_matrices[b.parent_index as usize];
-                let local_m = Mat4::from_cols_array(&b.local_matrix);
-                merged_matrices.push(parent_m * local_m);
-            } else {
-                merged_matrices.push(Mat4::from_cols_array(&b.local_matrix));
-            }
-        }
-
-        let Some(template) = p_model_data.submeshes.get(submesh_idx) else {
-            continue;
-        };
-        let Some(mesh) = meshes.get_mut(mesh_handle) else {
-            continue;
-        };
-        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(pos_vec)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-        else {
-            continue;
-        };
-
-        for (v, out_p) in template.rest_vertices.iter().zip(pos_vec.iter_mut()) {
-            let bone_idx = v.bone_index as usize;
-            if bone_idx < merged_matrices.len() {
-                let bm = &merged_matrices[bone_idx];
-                let p = bm.transform_point3(Vec3::from(v.position));
-                *out_p = [p.x, p.z, -p.y];
-            }
-        }
-        if let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(norm_vec)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
-        {
-            for (v, out_n) in template.rest_vertices.iter().zip(norm_vec.iter_mut()) {
-                let bone_idx = v.bone_index as usize;
-                if bone_idx < merged_matrices.len() {
-                    let bm = &merged_matrices[bone_idx];
-                    let n = bm.transform_vector3(Vec3::from(v.normal));
-                    *out_n = [n.x, n.z, -n.y];
-                }
-            }
+    for (&joint_ent, bm) in weapon_data
+        .joint_entities
+        .iter()
+        .zip(merged_matrices.iter())
+    {
+        if let Ok(mut tf) = joint_transforms.get_mut(joint_ent) {
+            let (_, rot, trans) = bm.to_scale_rotation_translation();
+            *tf = Transform::from_rotation(rot).with_translation(trans);
         }
     }
 }
@@ -1639,6 +1715,12 @@ mod tests {
 
         pc.tick_effects(1.0);
         assert!((pc.current_flash_fraction() - 0.5).abs() < 1e-5);
+        assert!((pc.current_flash_render_alpha() - 0.5).abs() < 1e-5);
+
+        // Weaker follow-up flash must not overwrite remaining blind alpha or longer fade duration
+        pc.apply_flash(200.0, 1.0, 0.2);
+        assert!((pc.flash_blind_alpha - 255.0).abs() < 1e-5);
+        assert!((pc.flash_fade_duration - 2.0).abs() < 1e-5);
 
         pc.tick_effects(1.0);
         assert!((pc.current_flash_fraction() - 0.0).abs() < 1e-5);
@@ -1652,6 +1734,16 @@ mod tests {
         pc.apply_blast_damage(80.0);
         assert!((pc.health - 60.0).abs() < 1e-4);
         assert!((pc.armor - 80.0).abs() < 1e-4);
+
+        // Armor depletion uses `dmg -= armor` (player.cpp:998)
+        let mut pc2 = PlayerController {
+            health: 100.0,
+            armor: 10.0,
+            ..default()
+        };
+        pc2.apply_blast_damage(80.0);
+        assert!((pc2.armor - 0.0).abs() < 1e-4);
+        assert!((pc2.health - 30.0).abs() < 1e-4);
     }
 
     #[test]
@@ -1664,5 +1756,24 @@ mod tests {
             player_model_for_team(goldhub_game_cstrike::CsTeam::CounterTerrorist),
             "models/player/urban/urban.mdl"
         );
+    }
+
+    #[test]
+    fn test_hostage_penalty_math_and_center_message() {
+        let mut pc = PlayerController {
+            money: 10000,
+            ..default()
+        };
+        pc.apply_hostage_penalty(25.0, false);
+        assert_eq!(pc.money, 9500);
+        assert_eq!(pc.center_hud_msg, "#Injured_Hostage");
+
+        pc.apply_hostage_penalty(35.0, true);
+        assert_eq!(pc.money, 8300);
+        assert_eq!(pc.center_hud_msg, "#Killed_Hostage");
+
+        pc.money = 100;
+        pc.apply_hostage_penalty(50.0, true);
+        assert_eq!(pc.money, 0);
     }
 }

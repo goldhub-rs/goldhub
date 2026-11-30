@@ -8,8 +8,8 @@
 use crate::constants::MoveVars;
 use crate::constants::{
     BUNNYJUMP_MAX_SPEED_FACTOR, HULL_STANDING, IN_BACK, IN_DUCK, IN_FORWARD, IN_JUMP, IN_MOVELEFT,
-    IN_MOVERIGHT, IN_SPEED, JUMP_IMPULSE, MAX_CLIMB_SPEED, STOP_EPSILON, TIME_TO_DUCK,
-    VEC_VIEW_DUCKING, VEC_VIEW_STANDING,
+    IN_MOVERIGHT, IN_SPEED, JUMP_IMPULSE, MAX_CLIMB_SPEED, PLAYER_HULL_MIN_DUCKING,
+    PLAYER_HULL_MIN_STANDING, STOP_EPSILON, TIME_TO_DUCK, VEC_VIEW_DUCKING, VEC_VIEW_STANDING,
 };
 use crate::player::{PlayerCmd, PlayerState};
 use crate::trace::WorldTrace;
@@ -368,22 +368,11 @@ pub fn pm_walk_move(
     let mut fmove = cmd.forward_move;
     let mut smove = cmd.side_move;
 
-    let is_duck_active = (cmd.buttons & IN_DUCK) != 0 || state.in_duck || state.is_ducking;
-    // In authentic GoldSrc / CS 1.6, +speed (client-side cmd scale) and +duck (PM_Duck multiplier)
-    // compound multiplicatively (0.33333334 * 0.52 = ~0.173).
-    // Due to sv_stopspeed (75 u/s) friction threshold in PM_Friction,
-    // this compounding reduces ground speed to an ultra-slow crawl (~1.5 - 2.5 u/s),
-    // exactly matching real CS 1.6 KZ speedometer measurements!
-    let mut speed_mult = 1.0;
-    if is_duck_active {
-        speed_mult *= vars.ducking_speed_multiplier;
-    }
+    // Client-side +speed (`IN_SPEED`) walk scaling; ducking scale (0.333) is applied in `pm_player_move` / `pm_duck`.
     if (cmd.buttons & IN_SPEED) != 0 {
-        speed_mult *= vars.walking_speed_multiplier;
+        fmove *= vars.walking_speed_multiplier;
+        smove *= vars.walking_speed_multiplier;
     }
-
-    fmove *= speed_mult;
-    smove *= speed_mult;
 
     let wishvel = [
         f[0] * fmove + r[0] * smove,
@@ -393,9 +382,8 @@ pub fn pm_walk_move(
 
     let (wishdir, mut wishspeed) = normalize(wishvel);
 
-    let max_speed = vars.maxspeed * speed_mult;
-    if wishspeed > max_speed {
-        wishspeed = max_speed;
+    if wishspeed > vars.maxspeed {
+        wishspeed = vars.maxspeed;
     }
 
     state.velocity[2] = 0.0;
@@ -683,34 +671,18 @@ pub fn pm_fix_player_crouch_stuck(
         return;
     }
 
-    // First try the authentic 54-offset stuck table (micro-nudges and multi-axis shifts)
-    if !pm_check_stuck(state, world) {
-        return;
-    }
-
     let test_origin = state.origin;
-    // 1. Try vertical shift in preferred direction
     for _ in 0..HALF_HUMAN_HEIGHT {
         state.origin[2] += direction;
         if world.test_player_position(state.origin, hull).is_none() {
-            return; // Successfully unstuck!
+            return;
         }
     }
 
-    // 2. Try vertical shift in opposite direction
-    state.origin = test_origin;
-    for _ in 0..HALF_HUMAN_HEIGHT {
-        state.origin[2] -= direction;
-        if world.test_player_position(state.origin, hull).is_none() {
-            return; // Successfully unstuck!
-        }
-    }
-
-    // Failed to unstick, restore original origin
     state.origin = test_origin;
 }
 
-/// Manages ducking transitions and instant Double Duck / Duck Tap mechanics (`PM_Duck`).
+/// Manages authentic GoldSrc ducking, Double Duck (`dd`), and SGS transitions (`PM_Duck`).
 pub fn pm_duck(
     state: &mut PlayerState,
     cmd: &PlayerCmd,
@@ -732,42 +704,33 @@ pub fn pm_duck(
     }
 
     if (cmd.buttons & IN_DUCK) == 0 && !state.in_duck && !state.is_ducking {
-        if state.unduck_time_ms > 0.0 {
-            let t = (1.0 - state.unduck_time_ms / 200.0).clamp(0.0, 1.0);
-            let frac = pm_spline_fraction(t, 1.0);
-            state.view_height = state.unduck_start_height * (1.0 - frac) + VEC_VIEW_STANDING * frac;
-        } else {
-            state.view_height = VEC_VIEW_STANDING;
-        }
+        state.view_height = VEC_VIEW_STANDING;
         return;
     }
 
     if (cmd.buttons & IN_DUCK) != 0 {
-        state.unduck_time_ms = 0.0;
         if (button_pressed & IN_DUCK) != 0 && !state.is_ducking {
             state.duck_time_ms = 1000.0;
             state.in_duck = true;
         }
 
         if state.in_duck {
-            // Duck transition finished or performed in air
+            // Finish ducking immediately if 400ms duck spline is over or airborne
             if (state.duck_time_ms / 1000.0) <= (1.0 - TIME_TO_DUCK) || !state.on_ground {
                 state.is_ducking = true;
                 state.in_duck = false;
                 state.view_height = VEC_VIEW_DUCKING;
 
-                // Adjust origin for duck hull difference if on ground
                 if state.on_ground {
-                    state.origin[2] -= 18.0;
-                    // Fix wall/slope collision sticking
+                    state.origin[2] -= PLAYER_HULL_MIN_DUCKING[2] - PLAYER_HULL_MIN_STANDING[2];
                     pm_fix_player_crouch_stuck(state, STUCK_MOVEUP, world);
                     pm_categorize_position(state, world);
                 }
             } else {
-                const F_MORE: f32 = 18.0;
-                // Smooth cubic spline duck transition matching ReGameDLL:
+                let f_more = PLAYER_HULL_MIN_DUCKING[2] - PLAYER_HULL_MIN_STANDING[2];
+                // Smooth cubic spline duck transition matching GoldSrc / ReGameDLL:
                 // View height interpolates from VEC_VIEW_STANDING (17.0) down to (VEC_VIEW_DUCKING - 18.0) = -6.0
-                // When duck finishes and origin[2] drops by 18 units, net camera delta is exactly zero!
+                // so when origin[2] drops by 18 units upon completion, net camera delta is zero.
                 let time = 1.0 - state.duck_time_ms / 1000.0;
                 let fraction = if time >= 0.0 {
                     pm_spline_fraction(time, 1.0 / TIME_TO_DUCK)
@@ -775,7 +738,7 @@ pub fn pm_duck(
                     0.0
                 };
                 state.view_height =
-                    (VEC_VIEW_DUCKING - F_MORE) * fraction + VEC_VIEW_STANDING * (1.0 - fraction);
+                    (VEC_VIEW_DUCKING - f_more) * fraction + VEC_VIEW_STANDING * (1.0 - fraction);
             }
         }
     } else {
@@ -783,94 +746,40 @@ pub fn pm_duck(
     }
 }
 
-/// Attempts to stand up from a crouch (`PM_UnDuck`).
+/// Attempts to stand up from a crouch or quick-tap `in_duck` (`PM_UnDuck`, `mp_unduck_method = 0`).
 pub fn pm_unduck(state: &mut PlayerState, world: &impl WorldTrace) {
-    // If ducking wasn't finished yet (fast tap / quick release), cancel ducking immediately (ReGameDLL parity)
-    if state.in_duck && !state.is_ducking {
-        state.in_duck = false;
-        state.duck_time_ms = 0.0;
-        state.unduck_time_ms = 0.0;
-        state.view_height = VEC_VIEW_STANDING;
+    let mut new_origin = state.origin;
+    if state.on_ground {
+        new_origin[2] += PLAYER_HULL_MIN_DUCKING[2] - PLAYER_HULL_MIN_STANDING[2];
+    }
+
+    let clear = world
+        .test_player_position(new_origin, HULL_STANDING)
+        .is_none();
+
+    if !clear {
+        if state.is_ducking {
+            // Obstructed by ceiling/archway overhead: stay ducked cleanly.
+            state.is_ducking = true;
+            state.in_duck = false;
+            state.view_height = VEC_VIEW_DUCKING;
+        } else {
+            // Low ceiling prevents +18 DD hop while already standing: cancel tap without getting trapped.
+            state.in_duck = false;
+            state.duck_time_ms = 0.0;
+            state.view_height = VEC_VIEW_STANDING;
+        }
         return;
     }
 
-    if state.is_ducking {
-        let mut new_origin = state.origin;
-        if state.on_ground {
-            new_origin[2] += 18.0;
-        }
+    state.is_ducking = false;
+    state.in_duck = false;
+    state.view_height = VEC_VIEW_STANDING;
+    state.duck_time_ms = 0.0;
+    state.origin = new_origin;
 
-        // Check if player has clearance to stand up
-        // 1. Direct standing position test
-        let mut clear = world
-            .test_player_position(new_origin, HULL_STANDING)
-            .is_none();
-
-        // 2. If close to floor or slight penetration, test vertical micro-lift (+0.125 .. +2.0)
-        if !clear {
-            for lift in [0.125, 0.25, 0.5, 1.0, 2.0] {
-                let test_pos = [new_origin[0], new_origin[1], new_origin[2] + lift];
-                if world
-                    .test_player_position(test_pos, HULL_STANDING)
-                    .is_none()
-                {
-                    new_origin = test_pos;
-                    clear = true;
-                    break;
-                }
-            }
-        }
-
-        // 3. If still blocked, test STUCK_TABLE micro-offsets
-        if !clear {
-            for offset in &STUCK_TABLE {
-                let test_pos = [
-                    new_origin[0] + offset[0],
-                    new_origin[1] + offset[1],
-                    new_origin[2] + offset[2],
-                ];
-                if world
-                    .test_player_position(test_pos, HULL_STANDING)
-                    .is_none()
-                {
-                    new_origin = test_pos;
-                    clear = true;
-                    break;
-                }
-            }
-        }
-
-        if !clear {
-            // Obstructed by ceiling or archway overhead! Must remain ducked.
-            state.is_ducking = true;
-            state.in_duck = false;
-            state.unduck_time_ms = 0.0;
-            state.view_height = VEC_VIEW_DUCKING;
-            return;
-        }
-
-        // Smooth cubic Hermite spline stand-up interpolation (TIME_TO_UNDUCK = 200ms):
-        // Collision hull immediately restores standing clearance, while view_height starts
-        // from (VEC_VIEW_DUCKING - dz) so eye world Z has zero discontinuity across the
-        // hull lift, then smoothly rises to VEC_VIEW_STANDING over 200 ms.
-        let dz = new_origin[2] - state.origin[2];
-        let start_height = VEC_VIEW_DUCKING - dz;
-        state.is_ducking = false;
-        state.in_duck = false;
-        state.origin = new_origin;
-        state.unduck_start_height = start_height;
-        state.unduck_time_ms = 200.0;
-        state.view_height = start_height;
-        state.duck_time_ms = 0.0;
-
-        if state.on_ground {
-            pm_categorize_position(state, world);
-        }
-    } else {
-        state.view_height = VEC_VIEW_STANDING;
-        state.duck_time_ms = 0.0;
-        state.unduck_time_ms = 0.0;
-    }
+    // Recategorize unconditionally after hull/origin lift (authentic DD/SGS transitions on_ground = false)
+    pm_categorize_position(state, world);
 }
 
 /// Canonical ladder movement physics (ReGameDLL `PM_LadderMove`).
@@ -1003,6 +912,17 @@ pub fn pm_ladder_move(
     false
 }
 
+#[inline]
+fn scaled_cmd_for_duck(state: &PlayerState, cmd: &PlayerCmd, vars: &MoveVars) -> PlayerCmd {
+    let mut out = *cmd;
+    if (cmd.buttons & IN_DUCK) != 0 || state.in_duck || state.is_ducking {
+        out.forward_move *= vars.ducking_speed_multiplier;
+        out.side_move *= vars.ducking_speed_multiplier;
+        out.up_move *= vars.ducking_speed_multiplier;
+    }
+    out
+}
+
 /// Master single-tick player physics update (128 Hz sub-tick step, ReGameDLL standard).
 pub fn pm_player_move(
     state: &mut PlayerState,
@@ -1042,9 +962,6 @@ pub fn pm_player_move(
     if state.duck_time_ms > 0.0 {
         state.duck_time_ms = (state.duck_time_ms - dt_ms).max(0.0);
     }
-    if state.unduck_time_ms > 0.0 {
-        state.unduck_time_ms = (state.unduck_time_ms - dt_ms).max(0.0);
-    }
     if state.jump_penalty_ms > 0.0 {
         state.jump_penalty_ms = (state.jump_penalty_ms - dt_ms).max(0.0);
     }
@@ -1059,8 +976,18 @@ pub fn pm_player_move(
     // 3. Ladder detection
     let ladder_contact = world.find_ladder(state.origin, state.active_hull());
     if let Some(ladder) = ladder_contact {
+        let effective_cmd = scaled_cmd_for_duck(state, cmd, vars);
         pm_duck(state, cmd, vars, dt, world);
-        let jumped_off = pm_ladder_move(state, cmd, vars, &ladder, forward, right, dt, world);
+        let jumped_off = pm_ladder_move(
+            state,
+            &effective_cmd,
+            vars,
+            &ladder,
+            forward,
+            right,
+            dt,
+            world,
+        );
         if jumped_off {
             state.on_ladder = false;
             state.on_ground = false;
@@ -1069,7 +996,7 @@ pub fn pm_player_move(
             state.velocity[2] -= vars.gravity * 0.5 * dt;
 
             // In air movement with jump impulse carries player away from ladder
-            pm_air_move(state, cmd, vars, forward, right, dt, world);
+            pm_air_move(state, &effective_cmd, vars, forward, right, dt, world);
 
             // Re-categorize position after move
             pm_categorize_position(state, world);
@@ -1099,7 +1026,8 @@ pub fn pm_player_move(
         state.fall_velocity = -state.velocity[2];
     }
 
-    // 4. Ducking logic
+    // 4. Ducking logic (scales command wish movement by 0.333 for both ground & air)
+    let effective_cmd = scaled_cmd_for_duck(state, cmd, vars);
     pm_duck(state, cmd, vars, dt, world);
 
     // 5. Half-step Velocity Verlet gravity
@@ -1107,7 +1035,7 @@ pub fn pm_player_move(
 
     // 6. Jump input
     if (cmd.buttons & IN_JUMP) != 0 {
-        pm_jump(state, cmd, vars, dt);
+        pm_jump(state, &effective_cmd, vars, dt);
     } else {
         state.old_buttons &= !IN_JUMP;
     }
@@ -1116,9 +1044,9 @@ pub fn pm_player_move(
     if state.on_ground {
         state.velocity[2] = 0.0;
         pm_friction(state, vars, dt);
-        pm_walk_move(state, cmd, vars, forward, right, dt, world);
+        pm_walk_move(state, &effective_cmd, vars, forward, right, dt, world);
     } else {
-        pm_air_move(state, cmd, vars, forward, right, dt, world);
+        pm_air_move(state, &effective_cmd, vars, forward, right, dt, world);
     }
 
     // 8. Re-categorize position after move

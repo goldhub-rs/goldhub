@@ -10,7 +10,9 @@ use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_asset::RenderAssetUsages;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+};
 use goldhub_formats::codecs::legacy::decode_tga;
 
 const SKYBOX_HALF_SIZE: f32 = 4000.0;
@@ -88,7 +90,8 @@ fn create_skybox_face_mesh(positions: [[f32; 3]; 4], uvs: [[f32; 2]; 4]) -> Mesh
     mesh
 }
 
-/// Spawns the 6-sided GoldSrc Skybox cube into the Bevy world.
+/// Spawns the 6-sided GoldSrc Skybox cube into the Bevy world and returns a cubemap `Handle<Image>`
+/// for depth-writing BSP `sky` brush occluders.
 #[allow(clippy::too_many_lines)]
 pub fn spawn_skybox(
     commands: &mut Commands,
@@ -96,7 +99,7 @@ pub fn spawn_skybox(
     materials: &mut ResMut<Assets<StandardMaterial>>,
     images: &mut ResMut<Assets<Image>>,
     sky_name: &str,
-) {
+) -> Handle<Image> {
     let r = SKYBOX_HALF_SIZE;
 
     // Mathematically exact GoldSrc skybox projections from Xash3D st_to_vec / MakeSkyVec:
@@ -141,8 +144,9 @@ pub fn spawn_skybox(
     ];
 
     let mut face_entities = Vec::with_capacity(6);
+    let mut face_pixels: [Option<(u32, u32, Vec<u8>)>; 6] = Default::default();
 
-    for (suffix, face_positions, face_uvs) in sides {
+    for (face_idx, (suffix, face_positions, face_uvs)) in sides.into_iter().enumerate() {
         let quad_mesh = create_skybox_face_mesh(face_positions, face_uvs);
         let mesh_handle = meshes.add(quad_mesh);
 
@@ -150,6 +154,7 @@ pub fn spawn_skybox(
             && let Ok(file_bytes) = fs::read(&path)
             && let Ok(tga) = decode_tga(&file_bytes)
         {
+            face_pixels[face_idx] = Some((tga.width, tga.height, tga.rgba.clone()));
             let mut img = Image::new(
                 Extent3d {
                     width: tga.width,
@@ -203,4 +208,37 @@ pub fn spawn_skybox(
         .add_children(&face_entities);
 
     tracing::info!(sky_name, "Spawned GoldSrc 6-sided Skybox cube into scene");
+
+    // Build 6-layer cubemap (+X=rt, -X=lf, +Y=up, -Y=dn, +Z=ft, -Z=bk) for BSP `sky` occluders
+    let cube_order = [0usize, 1, 4, 5, 3, 2];
+    let (cw, ch) = face_pixels[0].as_ref().map_or((1, 1), |(w, h, _)| (*w, *h));
+    let layer_bytes = (cw * ch * 4) as usize;
+    let mut cube_data = Vec::with_capacity(layer_bytes * 6);
+    for idx in cube_order {
+        if let Some((w, h, ref px)) = face_pixels[idx]
+            && w == cw
+            && h == ch
+            && px.len() == layer_bytes
+        {
+            cube_data.extend_from_slice(px);
+        } else {
+            cube_data.extend(std::iter::repeat_n(0, layer_bytes));
+        }
+    }
+    let mut cubemap = Image::new(
+        Extent3d {
+            width: cw,
+            height: ch,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        cube_data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    cubemap.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    images.add(cubemap)
 }

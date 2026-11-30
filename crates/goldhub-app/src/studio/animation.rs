@@ -2,10 +2,19 @@
 //! and GoldSrc upper/lower body (`gaitsequence`) skeletal bone splitting.
 
 use bevy::prelude::*;
-use bevy::render::mesh::VertexAttributeValues;
 use goldhub_formats::ir::{BoneData, SequenceData};
 
-use super::store::StudioModelStore;
+use super::store::{SpawnedSkinnedModel, StudioModelStore};
+
+/// Snapshot of the last skeletal pose committed to GPU vertex buffers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkinnedPoseKey {
+    pub sequence_index: usize,
+    pub frame_progress: f32,
+    pub gait_sequence_index: Option<usize>,
+    pub gait_frame_progress: f32,
+    pub blending: [u8; 2],
+}
 
 /// Component attached to entities playing a StudioModel skeletal animation.
 #[derive(Component, Debug, Clone)]
@@ -27,14 +36,20 @@ pub struct StudioAnimatedModel {
     pub gait_sequence_index: Option<usize>,
     pub gait_frame_progress: f32,
     pub gait_fps: f32,
-    /// List of (child_entity, mesh_asset_handle, submesh_index)
-    pub mesh_entities: Vec<(Entity, Handle<Mesh>, usize)>,
+    /// List of `(child_entity, submesh_index)` for bodygroup visibility control.
+    pub mesh_entities: Vec<(Entity, usize)>,
+    /// Axis-conversion parent node holding bone joint entities for GPU `SkinnedMesh`.
+    pub skin_root: Option<Entity>,
+    /// Joint entities indexed 1:1 with `model.rig.bones`.
+    pub joint_entities: Vec<Entity>,
     /// Interpolated bone transforms evaluated during the current frame.
     pub current_bone_transforms: Vec<Mat4>,
     /// Previous sequence pose snapshot used for `0.2s` `StudioSlerpBones` cross-fade.
     pub prev_bone_transforms: Vec<Mat4>,
     /// Remaining duration (`0.0..=0.2s`) of cross-sequence bone SLERP blend.
     pub blend_timer: f32,
+    /// Last pose state committed to GPU joint transforms (`None` before first skin pass).
+    pub last_skinned_pose: Option<SkinnedPoseKey>,
 }
 
 impl StudioAnimatedModel {
@@ -59,10 +74,34 @@ impl StudioAnimatedModel {
             gait_frame_progress: 0.0,
             gait_fps: 30.0,
             mesh_entities: Vec::new(),
+            skin_root: None,
+            joint_entities: Vec::new(),
             current_bone_transforms: Vec::new(),
             prev_bone_transforms: Vec::new(),
             blend_timer: 0.0,
+            last_skinned_pose: None,
         }
+    }
+
+    /// Assigns freshly spawned GPU-skinned submesh and joint entity handles.
+    pub fn apply_spawned_skin(&mut self, spawned: SpawnedSkinnedModel) {
+        self.mesh_entities = spawned.mesh_entities;
+        self.skin_root = spawned.skin_root;
+        self.joint_entities = spawned.joint_entities;
+        self.last_skinned_pose = None;
+    }
+
+    /// Despawns current submesh and bone joint entities when swapping models.
+    /// Underlying `Handle<Mesh>` assets remain shared and cached inside `StudioModelStore`.
+    pub fn despawn_skinned_children(&mut self, commands: &mut Commands) {
+        for (child_ent, _) in self.mesh_entities.drain(..) {
+            commands.entity(child_ent).despawn_recursive();
+        }
+        if let Some(root) = self.skin_root.take() {
+            commands.entity(root).despawn_recursive();
+        }
+        self.joint_entities.clear();
+        self.last_skinned_pose = None;
     }
 
     fn snapshot_blend_transition(&mut self) {
@@ -283,7 +322,7 @@ fn apply_crossfade_slerp(prev: &[Mat4], cur: &mut [Mat4], alpha: f32) {
     }
 }
 
-/// Evaluates skeletal bone poses at sub-frame precision and skins vertex attributes in-place.
+/// Evaluates skeletal bone poses at sub-frame precision and updates GPU skinning joint transforms.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn studio_animation_system(
     mut commands: Commands,
@@ -292,8 +331,12 @@ pub fn studio_animation_system(
     search_paths: Option<Res<crate::audio::GameSearchPaths>>,
     mut audio_bank: Option<ResMut<crate::audio::GoldSrcAudioBank>>,
     mut audio_sources: Option<ResMut<Assets<AudioSource>>>,
-    mut query: Query<&mut StudioAnimatedModel>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    mut query: Query<(
+        &mut StudioAnimatedModel,
+        Option<&Visibility>,
+        Option<&InheritedVisibility>,
+    )>,
+    mut joint_transforms: Query<&mut Transform>,
 ) {
     let dt = time.delta_secs();
     if dt <= 0.0 {
@@ -303,7 +346,11 @@ pub fn studio_animation_system(
     let mut interp_bones = Vec::with_capacity(64);
     let mut gait_bones = Vec::with_capacity(64);
 
-    for mut anim in &mut query {
+    for (mut anim, vis_opt, inherited_vis_opt) in &mut query {
+        // Hidden entities (e.g. 3rd-person player mesh in 1st person or dead chickens) still advance
+        // timers below if needed, or skip vertex mesh buffer uploads completely until visible.
+        let is_hidden = vis_opt.is_some_and(|v| *v == Visibility::Hidden)
+            || inherited_vis_opt.is_some_and(|iv| !iv.get());
         let normalized_id = anim.model_id.replace('\\', "/").to_lowercase();
         let Some(model_data) = model_store.models.get(&normalized_id) else {
             continue;
@@ -351,7 +398,12 @@ pub fn studio_animation_system(
         {
             anim.gait_frame_progress += dt * anim.gait_fps;
             let gait_total = gait_seq.bone_matrices.len() as f32;
-            anim.gait_frame_progress = anim.gait_frame_progress.rem_euclid(gait_total);
+            if (gait_seq.flags & 1) != 0 {
+                anim.gait_frame_progress = anim.gait_frame_progress.rem_euclid(gait_total);
+            } else {
+                anim.gait_frame_progress =
+                    anim.gait_frame_progress.min((gait_total - 1.0).max(0.0));
+            }
         }
 
         // 2. Dispatch sequence audio events (mstudioevent_t 5004 sound playback)
@@ -378,7 +430,26 @@ pub fn studio_animation_system(
             anim.last_event_frame = cur_frame_i32;
         }
 
-        // 3. Evaluate primary sequence bones and optionally split with gait lower-body sequence
+        // 3. Skip GPU mesh mutation when hidden or frozen at an identical pose
+        let pose_unchanged = anim.blend_timer <= 0.0
+            && anim.last_skinned_pose.is_some_and(|prev| {
+                prev.sequence_index == anim.sequence_index
+                    && (prev.frame_progress - anim.frame_progress).abs() < 1e-4
+                    && prev.gait_sequence_index == anim.gait_sequence_index
+                    && prev.blending == anim.blending
+                    && (anim.gait_sequence_index.is_none()
+                        || (prev.gait_frame_progress - anim.gait_frame_progress).abs() < 1e-4)
+            });
+        if is_hidden || pose_unchanged {
+            if anim.blend_timer > 0.0 {
+                anim.blend_timer = (anim.blend_timer - dt).max(0.0);
+            }
+            continue;
+        }
+
+        // Evaluate primary sequence bones and apply GoldSrc `StudioSlerpBones` cross-fade
+        // BEFORE overlaying `gaitsequence` lower-body legs (`GameStudioModelRenderer.cpp:330-369`),
+        // ensuring legs strictly match the active crouch/stand hull (`-18` vs `-36`) on frame 0.
         sample_interpolated_bones(
             seq,
             anim.frame_progress,
@@ -386,20 +457,6 @@ pub fn studio_animation_system(
             anim.blending,
             &mut interp_bones,
         );
-
-        if let Some(gait_idx) = anim.gait_sequence_index
-            && let Some(gait_seq) = sequences.get(gait_idx)
-            && !gait_seq.bone_matrices.is_empty()
-        {
-            sample_interpolated_bones(
-                gait_seq,
-                anim.gait_frame_progress,
-                true,
-                [128, 128],
-                &mut gait_bones,
-            );
-            merge_gait_and_upper_bones(&model_data.model.rig.bones, &mut interp_bones, &gait_bones);
-        }
 
         if anim.blend_timer > 0.0 && anim.prev_bone_transforms.len() == interp_bones.len() {
             let blend_alpha =
@@ -410,52 +467,34 @@ pub fn studio_animation_system(
             anim.blend_timer = 0.0;
         }
 
+        if let Some(gait_idx) = anim.gait_sequence_index
+            && let Some(gait_seq) = sequences.get(gait_idx)
+            && !gait_seq.bone_matrices.is_empty()
+        {
+            sample_interpolated_bones(
+                gait_seq,
+                anim.gait_frame_progress,
+                (gait_seq.flags & 1) != 0,
+                [128, 128],
+                &mut gait_bones,
+            );
+            merge_gait_and_upper_bones(&model_data.model.rig.bones, &mut interp_bones, &gait_bones);
+        }
+
         anim.current_bone_transforms.clone_from(&interp_bones);
+        anim.last_skinned_pose = Some(SkinnedPoseKey {
+            sequence_index: anim.sequence_index,
+            frame_progress: anim.frame_progress,
+            gait_sequence_index: anim.gait_sequence_index,
+            gait_frame_progress: anim.gait_frame_progress,
+            blending: anim.blending,
+        });
 
-        // 4. Deform each submesh's vertices and normals in-place
-        let is_vm = anim.is_viewmodel;
-        for &(_, ref mesh_handle, submesh_idx) in &anim.mesh_entities {
-            let Some(template) = model_data.submeshes.get(submesh_idx) else {
-                continue;
-            };
-            let Some(mesh) = meshes.get_mut(mesh_handle) else {
-                continue;
-            };
-
-            let Some(VertexAttributeValues::Float32x3(pos_vec)) =
-                mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-            else {
-                continue;
-            };
-
-            for (v, out_p) in template.rest_vertices.iter().zip(pos_vec.iter_mut()) {
-                let bone_idx = v.bone_index as usize;
-                if bone_idx < interp_bones.len() {
-                    let bm = &interp_bones[bone_idx];
-                    let p = bm.transform_point3(Vec3::from(v.position));
-                    if is_vm {
-                        *out_p = [-p.y, p.z, -p.x];
-                    } else {
-                        *out_p = [p.x, p.z, -p.y];
-                    }
-                }
-            }
-
-            if let Some(VertexAttributeValues::Float32x3(norm_vec)) =
-                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
-            {
-                for (v, out_n) in template.rest_vertices.iter().zip(norm_vec.iter_mut()) {
-                    let bone_idx = v.bone_index as usize;
-                    if bone_idx < interp_bones.len() {
-                        let bm = &interp_bones[bone_idx];
-                        let n = bm.transform_vector3(Vec3::from(v.normal));
-                        if is_vm {
-                            *out_n = [-n.y, n.z, -n.x];
-                        } else {
-                            *out_n = [n.x, n.z, -n.y];
-                        }
-                    }
-                }
+        // 4. Commit evaluated bone matrices to GPU `SkinnedMesh` joint entities (zero mesh buffer churn)
+        for (&joint_entity, bm) in anim.joint_entities.iter().zip(interp_bones.iter()) {
+            if let Ok(mut tf) = joint_transforms.get_mut(joint_entity) {
+                let (_, rot, trans) = bm.to_scale_rotation_translation();
+                *tf = Transform::from_rotation(rot).with_translation(trans);
             }
         }
     }

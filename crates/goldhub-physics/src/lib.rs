@@ -785,17 +785,9 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn test_ducking_and_unducking_view_height_continuity() {
+        let mut sim = FixedSubtickSimulator::new([0.0, 0.0, 0.03125], 0.0);
         let world = FlatWorld;
-        let vars = MoveVars::default();
-        let dt = 1.0 / 128.0;
-
-        let mut state = PlayerState {
-            origin: [0.0, 0.0, 0.03125],
-            velocity: [0.0, 0.0, 0.0],
-            view_height: VEC_VIEW_STANDING,
-            on_ground: true,
-            ..Default::default()
-        };
+        let dt = FIXED_DT;
 
         let duck_cmd = PlayerCmd {
             forward_move: 0.0,
@@ -805,26 +797,38 @@ mod tests {
             view_angles: [0.0, 0.0, 0.0],
         };
 
-        let mut prev_eye_z = state.origin[2] + state.view_height;
+        let mut prev_eye_z = sim.current.origin[2] + sim.current.view_height;
         let mut duck_transition_verified = false;
 
         // 1. Ducking phase: hold IN_DUCK for 64 ticks (~500 ms > 400 ms TIME_TO_DUCK)
         for _ in 0..64 {
-            let was_ducking = state.is_ducking;
-            pm_player_move(&mut state, &duck_cmd, &vars, dt, &world);
-            let eye_z = state.origin[2] + state.view_height;
+            let was_ducking = sim.current.is_ducking;
+            sim.advance(dt, &duck_cmd, &world);
+            let eye_z = sim.current.origin[2] + sim.current.view_height;
 
-            // Check continuity across the exact tick where duck finishes and origin drops by 18
-            if !was_ducking && state.is_ducking {
+            // Check eye continuity & hull-invariant 3P foot anchor across duck completion
+            if !was_ducking && sim.current.is_ducking {
                 let delta = (eye_z - prev_eye_z).abs();
                 assert!(
                     delta < 0.01,
                     "Eye height delta at duck completion tick must be continuous (<0.01 u)! Got delta = {delta}"
                 );
                 assert_eq!(
-                    state.view_height, VEC_VIEW_DUCKING,
+                    sim.current.view_height, VEC_VIEW_DUCKING,
                     "View height upon duck completion must snap to VEC_VIEW_DUCKING (12.0)"
                 );
+                sim.accumulator = dt * 0.5;
+                let (cam_pos, cam_vh) = sim.interpolate_for_render();
+                assert!(
+                    (cam_pos[2] + cam_vh - eye_z).abs() < 0.01,
+                    "First-person camera must not spike on subtick duck completion"
+                );
+                let tp_pos = sim.interpolate_third_person_origin();
+                assert!(
+                    (tp_pos[2] - sim.current.origin[2]).abs() < 0.01,
+                    "Third-person origin must not pop upward on subtick duck completion"
+                );
+                sim.accumulator = 0.0;
                 duck_transition_verified = true;
             } else {
                 let step_delta = (eye_z - prev_eye_z).abs();
@@ -841,9 +845,9 @@ mod tests {
             duck_transition_verified,
             "Duck transition must have finished and been verified"
         );
-        assert!(state.is_ducking, "Player must be fully ducked");
+        assert!(sim.current.is_ducking, "Player must be fully ducked");
 
-        // 2. Unducking phase: release IN_DUCK for 40 ticks (~312 ms > 200 ms TIME_TO_UNDUCK)
+        // 2. Full stand-up restores standing hull and VEC_VIEW_STANDING immediately (client `oldz` smooths visually)
         let unduck_cmd = PlayerCmd {
             forward_move: 0.0,
             side_move: 0.0,
@@ -851,77 +855,66 @@ mod tests {
             buttons: 0,
             view_angles: [0.0, 0.0, 0.0],
         };
-
-        let mut unduck_transition_verified = false;
-
-        for _ in 0..40 {
-            let was_ducking = state.is_ducking;
-            pm_player_move(&mut state, &unduck_cmd, &vars, dt, &world);
-            let eye_z = state.origin[2] + state.view_height;
-
-            if was_ducking && !state.is_ducking {
-                let delta = (eye_z - prev_eye_z).abs();
-                assert!(
-                    delta < 0.01,
-                    "Eye height delta at unduck start must be continuous (<0.01 u)! Got delta = {delta}"
-                );
-                unduck_transition_verified = true;
-            } else {
-                let step_delta = (eye_z - prev_eye_z).abs();
-                assert!(
-                    step_delta < 2.5,
-                    "Sub-tick eye height step delta during smooth unduck must be smooth (<2.5 u/tick), got {step_delta}"
-                );
-            }
-
-            prev_eye_z = eye_z;
-        }
-
+        sim.advance(dt, &unduck_cmd, &world);
         assert!(
-            unduck_transition_verified,
-            "Player must successfully unduck when obstruction clears"
-        );
-        assert!(
-            !state.is_ducking,
-            "Player must be fully standing after unducking"
+            !sim.current.is_ducking,
+            "Player must stand up cleanly when overhead is clear"
         );
         assert_eq!(
-            state.view_height, VEC_VIEW_STANDING,
-            "View height must have returned to VEC_VIEW_STANDING (17.0)"
+            sim.current.view_height, VEC_VIEW_STANDING,
+            "View height must immediately restore to VEC_VIEW_STANDING (17.0)"
         );
 
-        // 3. Quick tap cancel: release duck before finishing (100 ms < 400 ms)
-        let mut tap_state = PlayerState {
+        // 3. Authentic GoldSrc Double Duck (`dd` / `SGS`): releasing IN_DUCK before 400ms pops +18u and leaves ground
+        let mut dd_state = PlayerState {
             origin: [0.0, 0.0, 0.03125],
             velocity: [0.0, 0.0, 0.0],
             view_height: VEC_VIEW_STANDING,
             on_ground: true,
             ..Default::default()
         };
-
-        // Duck for 12 ticks (~93.75 ms)
-        for _ in 0..12 {
-            pm_player_move(&mut tap_state, &duck_cmd, &vars, dt, &world);
+        for _ in 0..4 {
+            pm_player_move(&mut dd_state, &duck_cmd, &sim.vars, dt, &world);
         }
         assert!(
-            tap_state.in_duck && !tap_state.is_ducking,
-            "Player should be mid-duck transition"
+            dd_state.in_duck && !dd_state.is_ducking,
+            "Player should be mid-duck transition before 400ms"
         );
-        assert_eq!(
-            tap_state.origin[2], 0.03125,
-            "Origin must not have dropped during transition"
-        );
+        let z_before_dd = dd_state.origin[2];
 
-        // Release duck immediately
-        pm_player_move(&mut tap_state, &unduck_cmd, &vars, dt, &world);
+        pm_player_move(&mut dd_state, &unduck_cmd, &sim.vars, dt, &world);
+        assert!(!dd_state.in_duck && !dd_state.is_ducking);
+        assert_eq!(dd_state.view_height, VEC_VIEW_STANDING);
         assert!(
-            !tap_state.in_duck && !tap_state.is_ducking,
-            "Quick tap release must instantly cancel ducking"
+            dd_state.origin[2] > z_before_dd + 17.5,
+            "Releasing quick duck tap on ground must pop origin +18u for authentic DD/SGS! Got {} -> {}",
+            z_before_dd,
+            dd_state.origin[2]
         );
-        assert_eq!(
-            tap_state.view_height, VEC_VIEW_STANDING,
-            "View height must instantly reset to VEC_VIEW_STANDING without jumping"
+        assert!(
+            !dd_state.on_ground,
+            "DD origin lift must unground player momentarily for SGS air-strafing"
         );
-        assert_eq!(tap_state.origin[2], 0.03125, "Origin must remain untouched");
+    }
+
+    #[test]
+    fn test_crouch_diagonal_speed_and_air_scale() {
+        let mut sim = FixedSubtickSimulator::new([0.0, 0.0, 1.0], 0.0);
+        let world = FlatWorld;
+        let diag_duck = PlayerCmd {
+            forward_move: 250.0,
+            side_move: 250.0,
+            buttons: IN_DUCK,
+            view_angles: [0.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        for _ in 0..120 {
+            sim.advance(1.0 / 60.0, &diag_duck, &world);
+        }
+        let diag_speed = sim.current.horizontal_speed();
+        assert!(
+            diag_speed > 110.0 && diag_speed < 120.0,
+            "Diagonal duck speed must reach ~117.7 u/s (got {diag_speed})"
+        );
     }
 }

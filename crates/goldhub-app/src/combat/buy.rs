@@ -90,23 +90,33 @@ pub fn execute_buy_transaction(
     let account = PlayerAccount::new(player.money);
     let can_buy_time = rules.can_team_buy(player.team, player.in_buy_zone);
 
-    let cost = match validate_purchase(
-        &account,
-        item,
-        player.team,
-        player.in_buy_zone,
-        can_buy_time,
-        player.is_vip,
-    ) {
-        Ok(c) => c,
-        Err(BuyRejectionReason::NotInBuyZone | BuyRejectionReason::TeamRestricted) => {
-            return Err("#Cannot_Buy_This");
+    let cost = if item == BuyItem::KevlarHelmet && player.armor >= 100.0 && !player.has_helmet {
+        if player.money < goldhub_game_cstrike::COST_HELMET_UPGRADE {
+            return Err("#Not_Enough_Money");
         }
-        Err(BuyRejectionReason::BuyTimeExpired) => return Err("#Cant_buy"),
-        Err(BuyRejectionReason::InsufficientFunds { .. }) => return Err("#Not_Enough_Money"),
-        Err(BuyRejectionReason::VipRestricted) => return Err("#VIP_cant_buy"),
-        Err(BuyRejectionReason::AlreadyHaveItem | BuyRejectionReason::FullInventorySlot) => {
-            return Err("#Cannot_Carry_More");
+        if !can_buy_time {
+            return Err("#Cant_buy");
+        }
+        goldhub_game_cstrike::COST_HELMET_UPGRADE
+    } else {
+        match validate_purchase(
+            &account,
+            item,
+            player.team,
+            player.in_buy_zone,
+            can_buy_time,
+            player.is_vip,
+        ) {
+            Ok(c) => c,
+            Err(BuyRejectionReason::NotInBuyZone | BuyRejectionReason::TeamRestricted) => {
+                return Err("#Cannot_Buy_This");
+            }
+            Err(BuyRejectionReason::BuyTimeExpired) => return Err("#Cant_buy"),
+            Err(BuyRejectionReason::InsufficientFunds { .. }) => return Err("#Not_Enough_Money"),
+            Err(BuyRejectionReason::VipRestricted) => return Err("#VIP_cant_buy"),
+            Err(BuyRejectionReason::AlreadyHaveItem | BuyRejectionReason::FullInventorySlot) => {
+                return Err("#Cannot_Carry_More");
+            }
         }
     };
 
@@ -157,7 +167,9 @@ pub fn execute_buy_transaction(
         BuyItem::DefusalKit => {
             player.has_defuser = true;
         }
-        BuyItem::NightVision => {}
+        BuyItem::NightVision => {
+            player.has_nvg = true;
+        }
         BuyItem::PrimaryAmmo => {
             let Some(inv) = inv_opt else {
                 return Err("#Cannot_Buy_This");
@@ -240,27 +252,27 @@ impl BuyMenuState {
                  4. Rifles\n\
                  5. Machine Guns\n\
                  6. Primary Ammo ($60)\n\
-                 7. Secondary Ammo ($25)\n\
+                 7. Secondary Ammo ($50)\n\
                  8. Equipment\n\
                  0. Cancel"
             ),
             BuyMenuCategory::Pistols => {
                 if is_t {
                     "=== PISTOLS ===\n\
-                 1. 228 Compact ($600)\n\
-                 2. Glock 18 ($400)\n\
-                 3. Dual 96G Elites ($800)\n\
-                 4. Desert Eagle ($650)\n\
-                 5. USP .45 ($500)\n\
+                 1. 9x19mm Sidearm ($400)\n\
+                 2. K&M .45 Tactical ($500)\n\
+                 3. 228 Compact ($600)\n\
+                 4. Night Hawk .50C ($650)\n\
+                 5. .40 Dual Elites ($800)\n\
                  0. Back"
                         .to_string()
                 } else {
                     "=== PISTOLS ===\n\
-                 1. 228 Compact ($600)\n\
-                 2. Glock 18 ($400)\n\
-                 3. Five-Seven ($750)\n\
-                 4. Desert Eagle ($650)\n\
-                 5. USP .45 ($500)\n\
+                 1. 9x19mm Sidearm ($400)\n\
+                 2. K&M .45 Tactical ($500)\n\
+                 3. 228 Compact ($600)\n\
+                 4. Night Hawk .50C ($650)\n\
+                 5. ES Five-Seven ($750)\n\
                  0. Back"
                         .to_string()
                 }
@@ -303,11 +315,11 @@ impl BuyMenuState {
                 } else {
                     "=== RIFLES ===\n\
                  1. Clarion 5.56 ($2250)\n\
-                 2. Maverick M4A1 Carbine ($3100)\n\
-                 3. Schmidt Scout ($2750)\n\
+                 2. Schmidt Scout ($2750)\n\
+                 3. Maverick M4A1 Carbine ($3100)\n\
                  4. Bullpup ($3500)\n\
-                 5. Magnum Sniper Rifle ($4750)\n\
-                 6. Krieg 550 Commando ($4200)\n\
+                 5. Krieg 550 Commando ($4200)\n\
+                 6. Magnum Sniper Rifle ($4750)\n\
                  0. Back"
                         .to_string()
                 }
@@ -391,15 +403,15 @@ impl BuyMenuState {
                 _ => BuyMenuInputResult::None,
             },
             BuyMenuCategory::Pistols => match digit {
-                1 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::P228)),
-                2 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::Glock18)),
-                3 => BuyMenuInputResult::Purchase(BuyItem::Weapon(if is_t {
+                1 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::Glock18)),
+                2 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::USP45)),
+                3 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::P228)),
+                4 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::Deagle)),
+                5 => BuyMenuInputResult::Purchase(BuyItem::Weapon(if is_t {
                     WeaponId::Elite
                 } else {
                     WeaponId::FiveSeven
                 })),
-                4 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::Deagle)),
-                5 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::USP45)),
                 _ => BuyMenuInputResult::None,
             },
             BuyMenuCategory::Shotguns => match digit {
@@ -427,19 +439,27 @@ impl BuyMenuState {
                 2 => BuyMenuInputResult::Purchase(BuyItem::Weapon(if is_t {
                     WeaponId::AK47
                 } else {
+                    WeaponId::Scout
+                })),
+                3 => BuyMenuInputResult::Purchase(BuyItem::Weapon(if is_t {
+                    WeaponId::Scout
+                } else {
                     WeaponId::M4A1
                 })),
-                3 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::Scout)),
                 4 => BuyMenuInputResult::Purchase(BuyItem::Weapon(if is_t {
                     WeaponId::Sg552
                 } else {
                     WeaponId::Aug
                 })),
-                5 => BuyMenuInputResult::Purchase(BuyItem::Weapon(WeaponId::AWP)),
+                5 => BuyMenuInputResult::Purchase(BuyItem::Weapon(if is_t {
+                    WeaponId::AWP
+                } else {
+                    WeaponId::Sg550
+                })),
                 6 => BuyMenuInputResult::Purchase(BuyItem::Weapon(if is_t {
                     WeaponId::G3SG1
                 } else {
-                    WeaponId::Sg550
+                    WeaponId::AWP
                 })),
                 _ => BuyMenuInputResult::None,
             },

@@ -11,15 +11,16 @@ use crate::sprite::{
     BulletHoleDecal, ImpactDecalKind, SpriteStore, spawn_black_smoke_puff, spawn_blood_sprite,
     spawn_c4_explosion_sprites, spawn_delayed_smoke, spawn_explosion_sprite,
     spawn_flicker_particles, spawn_ledglow_sprite, spawn_muzzleflash_at,
-    spawn_muzzleflash_attached, spawn_scorch_decal, spawn_smoke_cloud, spawn_spark_shower,
-    spawn_surface_decal, spawn_wall_sparks,
+    spawn_muzzleflash_attached, spawn_scorch_decal, spawn_scorch_decal_clipped, spawn_smoke_cloud,
+    spawn_spark_shower, spawn_surface_decal, spawn_underwater_bubbles, spawn_wall_sparks,
 };
 use crate::studio::animation::StudioAnimatedModel;
-use crate::studio::store::{StudioModelStore, spawn_model_submesh_children};
+use crate::studio::store::StudioModelStore;
 use crate::studio::viewmodel::{VIEWMODEL_RENDER_LAYER, ViewModelWeapon};
 use crate::studio::world_entity::{EntityCollisionBounds, HostageEntity, WorldStudioEntity};
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
+use bevy::render::mesh::skinning::SkinnedMeshInverseBindposes;
 
 pub use goldhub_game_cstrike::{WeaponDef, WeaponId, WeaponSlot, get_weapon_def};
 
@@ -420,6 +421,7 @@ fn equip_viewmodel_weapon(
     images: &mut ResMut<Assets<Image>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
+    bindposes: &mut ResMut<Assets<SkinnedMeshInverseBindposes>>,
     vm_query: &mut Query<(Entity, &mut StudioAnimatedModel), With<ViewModelWeapon>>,
 ) {
     let Some(weapon_id) = slot_data.id else {
@@ -463,10 +465,7 @@ fn equip_viewmodel_weapon(
     }
 
     for (vm_entity, mut anim) in vm_query.iter_mut() {
-        for (child_ent, mesh_handle, _) in anim.mesh_entities.drain(..) {
-            meshes.remove(&mesh_handle);
-            commands.entity(child_ent).despawn_recursive();
-        }
+        anim.despawn_skinned_children(commands);
 
         if let Some(model_data) =
             model_store.get_or_load(def.v_model, search_paths, images, materials)
@@ -498,15 +497,18 @@ fn equip_viewmodel_weapon(
                 .map_or(30.0, |s| s.fps);
             anim.set_sequence(deploy_anim_idx, deploy_fps, false);
 
-            anim.mesh_entities = spawn_model_submesh_children(
+            let spawned = model_store.spawn_skinned_model_submesh_children(
                 commands,
                 vm_entity,
                 &model_data,
+                def.v_model,
                 deploy_anim_idx,
                 true,
                 Some(VIEWMODEL_RENDER_LAYER),
                 meshes,
+                bindposes,
             );
+            anim.apply_spawned_skin(spawned);
         }
     }
 }
@@ -526,6 +528,7 @@ fn commit_weapon_slot_switch(
     images: &mut ResMut<Assets<Image>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
+    bindposes: &mut ResMut<Assets<SkinnedMeshInverseBindposes>>,
     vm_query: &mut Query<(Entity, &mut StudioAnimatedModel), With<ViewModelWeapon>>,
 ) {
     let old_slot = inv.active_slot;
@@ -579,6 +582,7 @@ fn commit_weapon_slot_switch(
         images,
         materials,
         meshes,
+        bindposes,
         vm_query,
     );
     if let Some(id) = incoming_slot.id {
@@ -701,6 +705,7 @@ pub fn weapon_switch_system(
                                 &mut vfx.images,
                                 &mut vfx.materials,
                                 &mut vfx.meshes,
+                                &mut vfx.bindposes,
                                 &mut vm_query,
                             );
                         }
@@ -724,6 +729,7 @@ pub fn weapon_switch_system(
                 &mut vfx.images,
                 &mut vfx.materials,
                 &mut vfx.meshes,
+                &mut vfx.bindposes,
                 &mut vm_query,
             );
             continue;
@@ -772,6 +778,7 @@ pub fn weapon_switch_system(
                     &mut vfx.images,
                     &mut vfx.materials,
                     &mut vfx.meshes,
+                    &mut vfx.bindposes,
                     &mut vm_query,
                 );
                 continue;
@@ -800,6 +807,7 @@ pub fn weapon_switch_system(
                         &mut vfx.images,
                         &mut vfx.materials,
                         &mut vfx.meshes,
+                        &mut vfx.bindposes,
                         &mut vm_query,
                     );
                 }
@@ -866,6 +874,7 @@ pub fn weapon_switch_system(
                     &mut vfx.images,
                     &mut vfx.materials,
                     &mut vfx.meshes,
+                    &mut vfx.bindposes,
                     &mut vm_query,
                 );
             } else if let Some(next_slot) = inv.next_occupied_slot(true) {
@@ -883,6 +892,7 @@ pub fn weapon_switch_system(
                     &mut vfx.images,
                     &mut vfx.materials,
                     &mut vfx.meshes,
+                    &mut vfx.bindposes,
                     &mut vm_query,
                 );
             }
@@ -908,6 +918,7 @@ pub fn weapon_switch_system(
                         &mut vfx.images,
                         &mut vfx.materials,
                         &mut vfx.meshes,
+                        &mut vfx.bindposes,
                         &mut vm_query,
                     );
                 }
@@ -1006,10 +1017,8 @@ pub fn handle_round_reset_combat_system(
     }
     pending.open = false;
     pending.consume_next_attack = false;
-    for anim in &transient_models {
-        for (_, mesh_handle, _) in &anim.mesh_entities {
-            vfx.meshes.remove(mesh_handle);
-        }
+    for _anim in &transient_models {
+        // Shared StudioModelStore GPU meshes remain cached across rounds; entities are despawned recursively below.
     }
     for ent in &transient_query {
         commands.entity(ent).despawn_recursive();
@@ -1038,6 +1047,7 @@ pub fn handle_round_reset_combat_system(
             &mut vfx.images,
             &mut vfx.materials,
             &mut vfx.meshes,
+            &mut vfx.bindposes,
             &mut vm_query,
         );
     }
@@ -1059,7 +1069,10 @@ pub fn weapon_drop_and_pickup_system(
     mut model_store: ResMut<StudioModelStore>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut bindposes): (
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    ),
     mut player_query: Query<(
         &mut PlayerController,
         &mut PlayerWeaponInventory,
@@ -1152,13 +1165,9 @@ pub fn weapon_drop_and_pickup_system(
                     .insert((Mesh3d(mesh_h), MeshMaterial3d(mat_h)));
             }
 
-            play_ui_sound(
-                &mut commands,
-                "items/weapondrop1.wav",
-                &audio.search_paths,
-                &mut audio.audio_bank,
-                &mut audio.audio_sources,
-            );
+            if cur_slot == 5 {
+                player.set_center_message("#Game_dropped_bomb", 3.0);
+            }
 
             // Remove dropped weapon from current bucket and fall back to next item or remaining slot
             let b_idx = (cur_slot - 1) as usize;
@@ -1188,6 +1197,7 @@ pub fn weapon_drop_and_pickup_system(
                         &mut images,
                         &mut materials,
                         &mut meshes,
+                        &mut bindposes,
                         &mut vm_query,
                     );
                 }
@@ -1208,6 +1218,7 @@ pub fn weapon_drop_and_pickup_system(
                     &mut images,
                     &mut materials,
                     &mut meshes,
+                    &mut bindposes,
                     &mut vm_query,
                 );
             }
@@ -1249,24 +1260,17 @@ pub fn weapon_drop_and_pickup_system(
                         .normalize_or_zero();
                     let endpos = Vec3::new(tr.endpos[0], tr.endpos[2], -tr.endpos[1]);
                     if n.y > 0.7 {
-                        // Floor collision (SV_Physics_Toss): slide with surface friction until velocity drops
-                        let horiz_speed =
-                            Vec2::new(dropped.velocity.x, dropped.velocity.z).length();
-                        if horiz_speed < 45.0 {
-                            dt_tf.translation = endpos;
-                            dropped.velocity = Vec3::ZERO;
-                            let yaw_only = dt_tf.rotation.to_euler(EulerRot::YXZ).0;
-                            dt_tf.rotation = Quat::from_rotation_y(yaw_only);
-                        } else {
-                            dt_tf.translation = endpos + n * 0.5;
-                            dropped.velocity.x *= 0.65;
-                            dropped.velocity.z *= 0.65;
-                            dropped.velocity.y = 0.0;
-                        }
+                        // Vanilla CS 1.6 CWeaponBox (`MOVETYPE_TOSS` + `backoff = 1.0`): stops dead on floor with zero bounce
+                        dt_tf.translation = endpos;
+                        dropped.velocity = Vec3::ZERO;
+                        let yaw_only = dt_tf.rotation.to_euler(EulerRot::YXZ).0;
+                        dt_tf.rotation = Quat::from_rotation_y(yaw_only);
                     } else {
                         dt_tf.translation = endpos + n * 0.5;
                         let vn = dropped.velocity.dot(n);
-                        dropped.velocity = (dropped.velocity - n * (1.4 * vn)) * 0.5;
+                        if vn < 0.0 {
+                            dropped.velocity -= n * vn;
+                        }
                     }
                 } else {
                     dt_tf.translation = new_pos;
@@ -1307,6 +1311,7 @@ pub fn weapon_drop_and_pickup_system(
                         weapon_id: Some(w_id),
                         ammo_caliber: None,
                         is_defuser: false,
+                        is_kevlar: false,
                     });
                     let empty_slot = inv.get_slot(s_idx).and_then(|d| d.id).is_none();
                     if empty_slot {
@@ -1328,6 +1333,7 @@ pub fn weapon_drop_and_pickup_system(
                                 &mut images,
                                 &mut materials,
                                 &mut meshes,
+                                &mut bindposes,
                                 &mut vm_query,
                             );
                         }
@@ -1357,7 +1363,7 @@ fn apply_explosion_radius_damage(
     blast_radius: f32,
     shake_duration: f32,
     shake_amp: f32,
-    collision: Option<&goldhub_formats::ir::CollisionModel>,
+    _collision: Option<&goldhub_formats::ir::CollisionModel>,
     breakable_query: &mut Query<(Entity, &mut BreakableEntity)>,
     hostage_query: &mut Query<(
         Entity,
@@ -1404,31 +1410,25 @@ fn apply_explosion_radius_damage(
             if hostage.health <= 0.0 {
                 hostage.is_dead = true;
                 anim.set_sequence(31, 24.0, false);
+                if let Ok(mut pc) = player_query.get_single_mut() {
+                    pc.apply_hostage_penalty(dmg, true);
+                }
             } else {
                 anim.set_sequence(7, 30.0, false);
+                if let Ok(mut pc) = player_query.get_single_mut() {
+                    pc.apply_hostage_penalty(dmg, false);
+                }
             }
         }
     }
 
     for mut player in player_query.iter_mut() {
         let ori = player.sim.current.origin;
-        let center_pos = Vec3::new(ori[0], ori[2] + 18.0, -ori[1]);
-        let dist = center_pos.distance(pos);
+        let player_pos = Vec3::new(ori[0], ori[2], -ori[1]);
+        let dist = player_pos.distance(pos);
         if dist < blast_radius {
-            let blocked = collision.is_some_and(|col| {
-                use goldhub_physics::WorldTrace;
-                let bsp = goldhub_physics::BspWorldCollision::new(col);
-                let src = pos + Vec3::Y * 4.0;
-                let tr = bsp.trace_player_hull(
-                    [src.x, -src.z, src.y],
-                    [center_pos.x, -center_pos.z, center_pos.y],
-                    0,
-                );
-                tr.fraction < 0.99
-            });
-            let cover_mult = if blocked { 0.45 } else { 1.0 };
             let falloff = (1.0 - (dist / blast_radius)).clamp(0.0, 1.0);
-            let dmg = max_damage * falloff * cover_mult;
+            let dmg = max_damage * falloff;
             player.apply_blast_damage(dmg);
             player.screen_shake_timer = player.screen_shake_timer.max(shake_duration);
             player.screen_shake_amp = player.screen_shake_amp.max(shake_amp * falloff);
@@ -1493,7 +1493,7 @@ fn detonate_planted_c4(
         meshes,
     );
     spawn_spark_shower(commands, pos, Vec3::Y, pos.x.to_bits() ^ pos.z.to_bits());
-    spawn_delayed_smoke(commands, pos, 0.85, 360.0, 12.0, "sprites/steam1.spr");
+    spawn_delayed_smoke(commands, pos, 0.85, 7.5, 12.0, "sprites/steam1.spr");
 
     commands.spawn((
         PointLight {
@@ -1774,9 +1774,9 @@ pub fn update_smoking_canister_system(
         return;
     }
     for (ent, mut can, mut tf) in &mut query {
-        // Hop & settle physics cleanly kept flat horizontal
+        // Smoke canister gravity = 0.5 * 800 = 400 u/s^2, friction = 0.8 -> backoff = 1.2 (`SG_Detonate`)
         if can.velocity.length_squared() > 0.5 {
-            can.velocity.y -= 440.0 * dt;
+            can.velocity.y -= 400.0 * dt;
             let old_pos = tf.translation;
             let new_pos = old_pos + can.velocity * dt;
             if let Some(ref col) = collision_res.model {
@@ -1795,13 +1795,19 @@ pub fn update_smoking_canister_system(
                     can.bounce_count += 1;
                     let vn = can.velocity.dot(hit_n);
                     if vn < 0.0 {
-                        can.velocity = (can.velocity - hit_n * (1.5 * vn)) * 0.6;
+                        can.velocity -= hit_n * (1.2 * vn);
                     }
-                    if hit_n.y > 0.7 && can.velocity.length() < 28.0 {
-                        can.velocity = Vec3::ZERO;
-                        tf.translation = endpos;
-                        let yaw_only = tf.rotation.to_euler(EulerRot::YXZ).0;
-                        tf.rotation = Quat::from_rotation_y(yaw_only);
+                    if hit_n.y > 0.7 {
+                        can.velocity.x *= 0.8;
+                        can.velocity.z *= 0.8;
+                        if can.velocity.length_squared() < 900.0 || can.bounce_count >= 10 {
+                            can.velocity = Vec3::ZERO;
+                            tf.translation = endpos;
+                            let yaw_only = tf.rotation.to_euler(EulerRot::YXZ).0;
+                            tf.rotation = Quat::from_rotation_y(yaw_only);
+                        } else {
+                            tf.translation = endpos + hit_n * 0.5;
+                        }
                     } else {
                         tf.translation = endpos + hit_n * 0.5;
                     }
@@ -1964,6 +1970,68 @@ pub fn update_brass_casings_system(
     }
 }
 
+fn is_point_in_water(col_opt: Option<&goldhub_formats::ir::CollisionModel>, pos: Vec3) -> bool {
+    let Some(col) = col_opt else {
+        return false;
+    };
+    let Some(hull) = col.hulls.first() else {
+        return false;
+    };
+    let bsp = goldhub_physics::BspWorldCollision::new(col);
+    bsp.hull_point_contents(hull, hull.root_node, [pos.x, -pos.z, pos.y])
+        == goldhub_physics::trace::CONTENTS_WATER
+}
+
+fn trace_grenade_blast_surface(
+    col_opt: Option<&goldhub_formats::ir::CollisionModel>,
+    det_pos: Vec3,
+    damage: f32,
+) -> (Vec3, Vec3, Option<Vec3>) {
+    let pull_dist = (damage - 24.0).max(0.0) * 0.6;
+    if let Some(col) = col_opt {
+        use goldhub_physics::WorldTrace;
+        let bsp = goldhub_physics::BspWorldCollision::new(col);
+        let tr = bsp.trace_player_hull(
+            [det_pos.x, -det_pos.z, det_pos.y + 8.0],
+            [det_pos.x, -det_pos.z, det_pos.y - 32.0],
+            0,
+        );
+        if tr.fraction < 1.0 {
+            let hit_pos = Vec3::new(tr.endpos[0], tr.endpos[2], -tr.endpos[1]);
+            let mut hit_n = Vec3::new(tr.plane_normal[0], tr.plane_normal[2], -tr.plane_normal[1])
+                .normalize_or_zero();
+            if hit_n.length_squared() < 0.1 {
+                hit_n = Vec3::Y;
+            }
+            return (hit_pos + hit_n * pull_dist, hit_n, Some(hit_pos));
+        }
+    }
+    (det_pos, Vec3::Y, None)
+}
+
+fn spawn_spatial_grenade_sound(
+    commands: &mut Commands,
+    audio: &mut CombatAudio,
+    sound_path: &str,
+    pos: Vec3,
+    volume: f32,
+) {
+    if let Some(h) = audio.audio_bank.get_or_load_sound(
+        sound_path,
+        &audio.search_paths.dirs,
+        &mut audio.audio_sources,
+    ) {
+        commands.spawn((
+            AudioPlayer::new(h),
+            PlaybackSettings::DESPAWN
+                .with_spatial(true)
+                .with_spatial_scale(bevy::audio::SpatialScale::new(1.0 / 128.0))
+                .with_volume(bevy::audio::Volume::new(volume)),
+            Transform::from_translation(pos),
+        ));
+    }
+}
+
 /// Ticks grenade flight physics, horizontal `.mdl` tumble/roll, bouncing, Smoke `on_ground`, `RadiusFlash`, and `RadiusDamage`.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn update_grenade_projectiles_system(
@@ -2003,13 +2071,15 @@ pub fn update_grenade_projectiles_system(
         // Detonation condition
         if grenade.fuse_timer <= 0.0 {
             let det_pos = transform.translation;
+            let col_ref = collision_res.model.as_ref();
+            let in_water = is_point_in_water(col_ref, det_pos);
 
             match grenade.weapon_id {
                 WeaponId::SmokeGrenade => {
                     // CS 1.6 `SG_TumbleThink`: smoke grenade never detonates mid-air or on skybox; wait until grounded on solid world
                     let grounded = if grenade.on_ground {
                         true
-                    } else if let Some(ref col) = collision_res.model {
+                    } else if let Some(col) = col_ref {
                         use goldhub_physics::WorldTrace;
                         let bsp = goldhub_physics::BspWorldCollision::new(col);
                         let tr = bsp.trace_player_hull(
@@ -2022,29 +2092,35 @@ pub fn update_grenade_projectiles_system(
                         false
                     };
                     if grounded {
-                        if let Some(h) = audio.audio_bank.get_or_load_sound(
-                            "weapons/sg_explode.wav",
-                            &audio.search_paths.dirs,
-                            &mut audio.audio_sources,
-                        ) {
-                            commands.spawn((
-                                AudioPlayer::new(h),
-                                PlaybackSettings::DESPAWN
-                                    .with_spatial(true)
-                                    .with_spatial_scale(bevy::audio::SpatialScale::new(1.0 / 128.0))
-                                    .with_volume(bevy::audio::Volume::new(0.9)),
-                                Transform::from_translation(det_pos),
-                            ));
-                        }
-                        spawn_smoke_cloud(
+                        spawn_spatial_grenade_sound(
                             &mut commands,
+                            &mut audio,
+                            "weapons/sg_explode.wav",
                             det_pos,
-                            &mut sprite_store,
-                            &audio.search_paths,
-                            &mut vfx.images,
-                            &mut vfx.materials,
-                            &mut vfx.meshes,
+                            0.9,
                         );
+                        if in_water {
+                            spawn_underwater_bubbles(
+                                &mut commands,
+                                det_pos,
+                                100,
+                                &mut sprite_store,
+                                &audio.search_paths,
+                                &mut vfx.images,
+                                &mut vfx.materials,
+                                &mut vfx.meshes,
+                            );
+                        } else {
+                            spawn_smoke_cloud(
+                                &mut commands,
+                                det_pos,
+                                &mut sprite_store,
+                                &audio.search_paths,
+                                &mut vfx.images,
+                                &mut vfx.materials,
+                                &mut vfx.meshes,
+                            );
+                        }
 
                         // `SG_Detonate` canister hop impulse (`vx/vz in -175..175, vy in 250..350`)
                         let mut s = det_pos.x.to_bits()
@@ -2073,8 +2149,8 @@ pub fn update_grenade_projectiles_system(
                             .remove::<GrenadeProjectile>()
                             .insert(SmokingCanister {
                                 velocity: hop_vel,
-                                puffs_left: 21,
-                                emit_timer: 1.0,
+                                puffs_left: if in_water { 0 } else { 21 },
+                                emit_timer: 0.1,
                                 bounce_count: 0,
                             });
                         continue;
@@ -2082,46 +2158,59 @@ pub fn update_grenade_projectiles_system(
                     grenade.fuse_timer = 0.02;
                 }
                 WeaponId::Flashbang => {
-                    if let Some(h) = audio.audio_bank.get_or_load_sound(
-                        "weapons/flashbang-1.wav",
-                        &audio.search_paths.dirs,
-                        &mut audio.audio_sources,
-                    ) {
-                        commands.spawn((
-                            AudioPlayer::new(h),
-                            PlaybackSettings::DESPAWN
-                                .with_spatial(true)
-                                .with_spatial_scale(bevy::audio::SpatialScale::new(1.0 / 128.0))
-                                .with_volume(bevy::audio::Volume::new(1.0)),
-                            Transform::from_translation(det_pos),
-                        ));
-                    }
-                    let seed = det_pos.x.to_bits() ^ det_pos.z.to_bits().rotate_left(7);
-                    spawn_spark_shower(&mut commands, det_pos, Vec3::Y, seed);
-                    spawn_delayed_smoke(
+                    let seed = det_pos.x.to_bits()
+                        ^ det_pos.z.to_bits().rotate_left(7)
+                        ^ time.elapsed_secs().to_bits();
+                    let flash_snd = if seed.is_multiple_of(2) {
+                        "weapons/flashbang-1.wav"
+                    } else {
+                        "weapons/flashbang-2.wav"
+                    };
+                    spawn_spatial_grenade_sound(
                         &mut commands,
+                        &mut audio,
+                        flash_snd,
                         det_pos,
-                        0.0,
-                        70.0,
-                        14.0,
-                        "sprites/black_smoke1.spr",
+                        0.55,
                     );
 
-                    commands.spawn((
-                        PointLight {
-                            color: Color::WHITE,
-                            intensity: 120_000.0,
-                            range: 900.0,
-                            shadows_enabled: false,
-                            ..default()
-                        },
-                        Transform::from_translation(det_pos + Vec3::Y * 8.0),
-                        crate::entity::ExplosionFlash {
-                            lifetime: 0.0,
-                            max_lifetime: 0.25,
-                            initial_intensity: 120_000.0,
-                        },
-                    ));
+                    let (blast_origin, hit_normal, scorch_pos_opt) =
+                        trace_grenade_blast_surface(col_ref, det_pos, 35.0);
+                    if let Some(hit_pos) = scorch_pos_opt {
+                        spawn_scorch_decal_clipped(
+                            &mut commands,
+                            hit_pos,
+                            hit_normal,
+                            vfx.decal_faces.as_deref(),
+                            &mut sprite_store,
+                            &audio.search_paths,
+                            &mut vfx.images,
+                            &mut vfx.materials,
+                            &mut vfx.meshes,
+                        );
+                    }
+                    if in_water {
+                        spawn_underwater_bubbles(
+                            &mut commands,
+                            blast_origin,
+                            100,
+                            &mut sprite_store,
+                            &audio.search_paths,
+                            &mut vfx.images,
+                            &mut vfx.materials,
+                            &mut vfx.meshes,
+                        );
+                    } else {
+                        spawn_spark_shower(&mut commands, blast_origin, hit_normal, seed);
+                        spawn_delayed_smoke(
+                            &mut commands,
+                            blast_origin,
+                            0.30,
+                            2.5,
+                            6.0,
+                            "sprites/steam1.spr",
+                        );
+                    }
 
                     // CS 1.6 `RadiusFlash` (`radius = 1500.0`, double BSP LOS trace, view-dot falloff)
                     for mut player in &mut player_query {
@@ -2131,7 +2220,7 @@ pub fn update_grenade_projectiles_system(
                         let dist = eye_pos.distance(det_pos);
                         if dist <= 1500.0 {
                             let src = det_pos + Vec3::Y * 1.0;
-                            let clear_los = collision_res.model.as_ref().is_none_or(|col| {
+                            let clear_los = col_ref.is_none_or(|col| {
                                 use goldhub_physics::WorldTrace;
                                 let bsp = goldhub_physics::BspWorldCollision::new(col);
                                 let tr1 = bsp.trace_player_hull(
@@ -2172,103 +2261,131 @@ pub fn update_grenade_projectiles_system(
                     continue;
                 }
                 _ => {
-                    // Frag / HE Grenade: sound, fireball, scorch, sparks, delayed steam1.spr, full RadiusDamage
-                    if let Some(h) = audio.audio_bank.get_or_load_sound(
-                        "weapons/explode3.wav",
-                        &audio.search_paths.dirs,
-                        &mut audio.audio_sources,
-                    ) {
-                        commands.spawn((
-                            AudioPlayer::new(h),
-                            PlaybackSettings::DESPAWN
-                                .with_spatial(true)
-                                .with_spatial_scale(bevy::audio::SpatialScale::new(1.0 / 128.0))
-                                .with_volume(bevy::audio::Volume::new(1.0)),
-                            Transform::from_translation(det_pos),
-                        ));
-                    }
+                    // Frag / HE Grenade: GoldSrc `Explode3` + `Smoke3_C` parity
+                    let seed = det_pos.x.to_bits()
+                        ^ det_pos.z.to_bits().rotate_left(11)
+                        ^ time.elapsed_secs().to_bits();
+                    let explode_snd = match seed % 3 {
+                        0 => "weapons/explode3.wav",
+                        1 => "weapons/explode4.wav",
+                        _ => "weapons/explode5.wav",
+                    };
+                    let debris_snd = match (seed >> 4) % 3 {
+                        0 => "weapons/debris1.wav",
+                        1 => "weapons/debris2.wav",
+                        _ => "weapons/debris3.wav",
+                    };
+                    let (blast_origin, hit_normal, scorch_pos_opt) =
+                        trace_grenade_blast_surface(col_ref, det_pos, 100.0);
+
+                    spawn_spatial_grenade_sound(
+                        &mut commands,
+                        &mut audio,
+                        explode_snd,
+                        det_pos,
+                        1.0,
+                    );
+                    spawn_spatial_grenade_sound(
+                        &mut commands,
+                        &mut audio,
+                        debris_snd,
+                        det_pos,
+                        0.55,
+                    );
 
                     spawn_explosion_sprite(
                         &mut commands,
-                        det_pos,
+                        blast_origin,
                         &mut sprite_store,
                         &audio.search_paths,
                         &mut vfx.images,
                         &mut vfx.materials,
                         &mut vfx.meshes,
                     );
-                    let mut hit_normal = Vec3::Y;
-                    if let Some(ref col_model) = collision_res.model {
-                        use goldhub_physics::WorldTrace;
-                        let bsp_world = goldhub_physics::BspWorldCollision::new(col_model);
-                        let gs_start = [det_pos.x, -det_pos.z, det_pos.y + 8.0];
-                        let gs_end = [det_pos.x, -det_pos.z, det_pos.y - 64.0];
-                        let tr = bsp_world.trace_player_hull(gs_start, gs_end, 0);
-                        if tr.fraction < 1.0 {
-                            let hit_pos = Vec3::new(tr.endpos[0], tr.endpos[2], -tr.endpos[1]);
-                            let hit_norm = Vec3::new(
-                                tr.plane_normal[0],
-                                tr.plane_normal[2],
-                                -tr.plane_normal[1],
-                            )
-                            .normalize_or_zero();
-                            if hit_norm.length_squared() > 0.1 {
-                                hit_normal = hit_norm;
-                            }
-                            spawn_scorch_decal(
-                                &mut commands,
-                                hit_pos,
-                                hit_normal,
-                                &mut sprite_store,
-                                &audio.search_paths,
-                                &mut vfx.images,
-                                &mut vfx.materials,
-                                &mut vfx.meshes,
-                            );
-                        }
+                    if let Some(hit_pos) = scorch_pos_opt {
+                        spawn_scorch_decal_clipped(
+                            &mut commands,
+                            hit_pos,
+                            hit_normal,
+                            vfx.decal_faces.as_deref(),
+                            &mut sprite_store,
+                            &audio.search_paths,
+                            &mut vfx.images,
+                            &mut vfx.materials,
+                            &mut vfx.meshes,
+                        );
                     }
 
-                    let seed = det_pos.x.to_bits() ^ det_pos.z.to_bits().rotate_left(11);
-                    spawn_spark_shower(&mut commands, det_pos, hit_normal, seed);
-                    spawn_flicker_particles(
-                        &mut commands,
-                        det_pos,
-                        &mut vfx.meshes,
-                        &mut vfx.materials,
-                        &mut sprite_store,
-                    );
-                    spawn_delayed_smoke(
-                        &mut commands,
-                        det_pos,
-                        0.0,
-                        240.0,
-                        12.0,
-                        "sprites/black_smoke1.spr",
-                    );
+                    if in_water {
+                        spawn_underwater_bubbles(
+                            &mut commands,
+                            blast_origin,
+                            100,
+                            &mut sprite_store,
+                            &audio.search_paths,
+                            &mut vfx.images,
+                            &mut vfx.materials,
+                            &mut vfx.meshes,
+                        );
+                    } else {
+                        spawn_spark_shower(&mut commands, blast_origin, hit_normal, seed);
+                        spawn_flicker_particles(
+                            &mut commands,
+                            blast_origin,
+                            &mut vfx.meshes,
+                            &mut vfx.materials,
+                            &mut sprite_store,
+                        );
+                        let steam_scale = 3.5 + ((seed & 1) as f32);
+                        spawn_delayed_smoke(
+                            &mut commands,
+                            blast_origin,
+                            0.55,
+                            steam_scale,
+                            5.0,
+                            "sprites/steam1.spr",
+                        );
+                    }
 
+                    // GoldSrc R_Explosion spawns a bright short flash + 1.0s warm glow dlight
                     commands.spawn((
                         PointLight {
-                            color: Color::srgb(1.0, 0.75, 0.3),
-                            intensity: 45_000.0,
-                            range: 600.0,
+                            color: Color::srgb(0.98, 0.98, 0.59),
+                            intensity: 50_000.0,
+                            range: 500.0,
                             shadows_enabled: false,
                             ..default()
                         },
-                        Transform::from_translation(det_pos),
+                        Transform::from_translation(blast_origin),
                         crate::entity::ExplosionFlash {
                             lifetime: 0.0,
-                            max_lifetime: 0.35,
-                            initial_intensity: 45_000.0,
+                            max_lifetime: 0.06,
+                            initial_intensity: 50_000.0,
+                        },
+                    ));
+                    commands.spawn((
+                        PointLight {
+                            color: Color::srgb(1.0, 0.75, 0.16),
+                            intensity: 28_000.0,
+                            range: 380.0,
+                            shadows_enabled: false,
+                            ..default()
+                        },
+                        Transform::from_translation(blast_origin),
+                        crate::entity::ExplosionFlash {
+                            lifetime: 0.0,
+                            max_lifetime: 0.9,
+                            initial_intensity: 28_000.0,
                         },
                     ));
 
                     apply_explosion_radius_damage(
-                        det_pos,
+                        blast_origin,
                         100.0,
                         350.0,
                         0.0,
                         0.0,
-                        collision_res.model.as_ref(),
+                        col_ref,
                         &mut breakable_query,
                         &mut hostage_query,
                         &mut player_query,
@@ -2282,8 +2399,7 @@ pub fn update_grenade_projectiles_system(
             }
         }
 
-        // Authentic CS 1.6 grenade gravity (`pev->gravity = 0.55` * 800 = 440 u/s^2)
-        // CS 1.6 grenades stay statically oriented (`idle` seq 0, fps 0) lying sideways without rolling spin.
+        // Authentic CS 1.6 gravity: 0.55 * 800 = 440 u/s^2 for HE, 0.5 * 800 = 400 u/s^2 for Flash/Smoke
         if grenade.velocity.length_squared() <= 0.5 {
             grenade.on_ground = true;
             if let Some(ref mut anim) = anim_opt {
@@ -2294,13 +2410,19 @@ pub fn update_grenade_projectiles_system(
             transform.rotation = Quat::from_rotation_y(grenade.yaw + std::f32::consts::FRAC_PI_2);
             continue;
         }
-        grenade.velocity.y -= 440.0 * dt;
-        if grenade.on_ground {
-            // CS 1.6 `BounceTouch` floor friction (0.95) stops floor sliding without endless jitter
-            let damp = 0.95_f32.powf(dt * 60.0);
-            grenade.velocity.x *= damp;
-            grenade.velocity.z *= damp;
+        let gravity = if grenade.weapon_id == WeaponId::HeGrenade {
+            440.0
+        } else {
+            400.0
+        };
+        grenade.velocity.y -= gravity * dt;
+        if is_point_in_water(collision_res.model.as_ref(), transform.translation) {
+            grenade.velocity *= 0.5_f32.powf(dt * 10.0);
+        } else if grenade.on_ground && grenade.weapon_id == WeaponId::SmokeGrenade {
+            grenade.velocity.x *= 0.95_f32.powf(dt * 10.0);
+            grenade.velocity.z *= 0.95_f32.powf(dt * 10.0);
         }
+
         let old_pos = transform.translation;
         let new_pos = old_pos + grenade.velocity * dt;
 
@@ -2314,9 +2436,6 @@ pub fn update_grenade_projectiles_system(
             let tr = bsp_world.trace_player_hull(gs_start, gs_end, 0);
             if tr.fraction < 1.0 {
                 if tr.is_sky {
-                    // CS 1.6 / GoldSrc parity: Grenades colliding with the skybox do NOT hard-ricochet across the map.
-                    // Instead, the skybox arrests horizontal and upward momentum, allowing the grenade
-                    // to decelerate smoothly and drop downward under gravity while remaining visible.
                     let mut hit_n =
                         Vec3::new(tr.plane_normal[0], tr.plane_normal[2], -tr.plane_normal[1]);
                     if hit_n.length_squared() > 1e-4 {
@@ -2326,11 +2445,8 @@ pub fn update_grenade_projectiles_system(
                     }
                     let endpos = Vec3::new(tr.endpos[0], tr.endpos[2], -tr.endpos[1]);
                     transform.translation = endpos + hit_n * 0.5;
-
-                    // Heavily dampen horizontal velocities so grenade doesn't launch backwards
                     grenade.velocity.x *= 0.15;
                     grenade.velocity.z *= 0.15;
-                    // Stop upward motion and impart gentle initial downward drift
                     if grenade.velocity.y > 0.0 {
                         grenade.velocity.y = -20.0;
                     }
@@ -2342,15 +2458,11 @@ pub fn update_grenade_projectiles_system(
                     .normalize_or_zero();
                 let endpos = Vec3::new(tr.endpos[0], tr.endpos[2], -tr.endpos[1]);
 
-                // Breakable impact check (CS 1.6 / ReGameDLL func_break.cpp BreakTouch):
-                // If a flying grenade collides with a breakable entity (glass, vent grate, crate),
-                // check its material and damage it.
                 if let Some(ref col) = collision_res.model {
                     for (_b_entity, mut b) in &mut breakable_query {
                         if b.is_broken {
                             continue;
                         }
-                        // Check if hit point or entity matches this breakable's model/bounds
                         let is_hit = if let Some(hit_id) = tr.hit_entity {
                             col.brush_entities.iter().any(|be| {
                                 be.entity_id == hit_id && b.model == format!("*{}", be.model_index)
@@ -2365,7 +2477,6 @@ pub fn update_grenade_projectiles_system(
                         };
 
                         if is_hit {
-                            // Glass immediately shatters on grenade impact in GoldSrc
                             let impact_dmg = if b.material == BreakableMaterial::Glass {
                                 b.health
                             } else {
@@ -2390,55 +2501,62 @@ pub fn update_grenade_projectiles_system(
                     }
                 }
 
+                // Authentic GoldSrc `SV_Physics_Bounce` (`SV_ClipVelocity` with `backoff = 2.0 - friction`)
+                let friction = if grenade.weapon_id == WeaponId::HeGrenade {
+                    0.7
+                } else {
+                    0.8
+                };
+                let backoff = 2.0 - friction;
                 let normal_vel = grenade.velocity.dot(hit_n);
                 if normal_vel < 0.0 {
-                    grenade.velocity = (grenade.velocity - hit_n * (1.5 * normal_vel)) * 0.7;
+                    grenade.velocity -= hit_n * (backoff * normal_vel);
                 }
-                if hit_n.y > 0.7 && grenade.velocity.length() < 100.0 {
-                    grenade.velocity.y = 0.0;
-                    grenade.velocity.x *= 0.85;
-                    grenade.velocity.z *= 0.85;
-                    grenade.on_ground = true;
-                    transform.translation = endpos;
-                    if grenade.velocity.length_squared() < 25.0 {
-                        grenade.velocity = Vec3::ZERO;
-                    }
-                    transform.rotation =
-                        Quat::from_rotation_y(grenade.yaw + std::f32::consts::FRAC_PI_2);
-                } else {
-                    grenade.on_ground = hit_n.y > 0.7 && grenade.velocity.y.abs() < 45.0;
-                    transform.translation = endpos + hit_n * 0.8;
-                }
+
                 grenade.bounce_count += 1;
+                if hit_n.y > 0.7 {
+                    grenade.velocity.x *= 0.8;
+                    grenade.velocity.z *= 0.8;
+                    if grenade.velocity.length_squared() < 900.0 || grenade.bounce_count >= 10 {
+                        grenade.velocity = Vec3::ZERO;
+                        grenade.on_ground = true;
+                        transform.translation = endpos;
+                        transform.rotation =
+                            Quat::from_rotation_y(grenade.yaw + std::f32::consts::FRAC_PI_2);
+                    } else {
+                        grenade.on_ground = grenade.velocity.y.abs() < 45.0;
+                        transform.translation = endpos + hit_n * 0.5;
+                    }
+                } else {
+                    grenade.on_ground = false;
+                    transform.translation = endpos + hit_n * 0.5;
+                }
 
                 if grenade.bounce_count == 1 {
                     transform.rotation =
                         Quat::from_rotation_y(grenade.yaw + std::f32::consts::FRAC_PI_2);
                     if let Some(ref mut anim) = anim_opt {
-                        // ReGameDLL BounceTouch: Sequence 1 is resting flat on the ground
                         anim.set_sequence(1, 0.0, false);
                     }
                 }
 
-                if grenade.bounce_count <= 4 {
-                    let b_snd = if grenade.bounce_count == 1 {
+                if grenade.bounce_count <= 5 {
+                    let b_snd = if grenade.weapon_id == WeaponId::HeGrenade {
                         "weapons/he_bounce-1.wav"
                     } else {
-                        "weapons/grenade_hit1.wav"
+                        match grenade.bounce_count % 3 {
+                            0 => "weapons/grenade_hit1.wav",
+                            1 => "weapons/grenade_hit2.wav",
+                            _ => "weapons/grenade_hit3.wav",
+                        }
                     };
-                    if let Some(h) = audio.audio_bank.get_or_load_sound(
+                    spawn_spatial_grenade_sound(
+                        &mut commands,
+                        &mut audio,
                         b_snd,
-                        &audio.search_paths.dirs,
-                        &mut audio.audio_sources,
-                    ) {
-                        commands.spawn((
-                            AudioPlayer::new(h),
-                            PlaybackSettings::DESPAWN
-                                .with_spatial(true)
-                                .with_volume(bevy::audio::Volume::new(0.5)),
-                            Transform::from_translation(transform.translation),
-                        ));
-                    }
+                        transform.translation,
+                        0.25,
+                    );
                 }
             }
         }
@@ -2532,6 +2650,7 @@ pub struct CombatEvents<'w> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct CombatVfxAssets<'w> {
     pub meshes: ResMut<'w, Assets<Mesh>>,
+    pub bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
     pub materials: ResMut<'w, Assets<StandardMaterial>>,
     pub images: ResMut<'w, Assets<Image>>,
     pub decal_faces: Option<Res<'w, crate::sprite::LevelDecalSurfaceIndex>>,
@@ -2720,6 +2839,7 @@ fn emit_surface_impact_fx(
     hit_pos: Vec3,
     hit_normal: Vec3,
     material: Option<BreakableMaterial>,
+    rendermode: u32,
     attach_to: Option<(Entity, Vec3, Quat)>,
     model_index: usize,
     sprite_store: &mut SpriteStore,
@@ -2740,7 +2860,7 @@ fn emit_surface_impact_fx(
         }
     }
 
-    let (decal_kind, hit_snd, emit_sparks) = match material {
+    let (mut decal_kind, hit_snd, emit_sparks) = match material {
         Some(BreakableMaterial::Glass) => {
             let idx = ((time.elapsed_secs() * 100.0) as usize % 3) + 1;
             (
@@ -2773,7 +2893,7 @@ fn emit_surface_impact_fx(
                 true,
             )
         }
-        _ => {
+        Some(_) | None => {
             let ric_idx = ((time.elapsed_secs() * 100.0) as usize % 5) + 1;
             (
                 ImpactDecalKind::BulletShot,
@@ -2782,6 +2902,13 @@ fn emit_surface_impact_fx(
             )
         }
     };
+    // GoldSrc ev_cs16.cpp:225: non-normal rendermode brushes (e.g. de_nuke metal vent grate rendermode=4) use `{bproof1`,
+    // whereas breakable glass uses standard bullet holes `{shot1..5` (like glass doors) in CS 1.6.
+    if decal_kind == ImpactDecalKind::BreakableGlass {
+        decal_kind = ImpactDecalKind::BulletShot;
+    } else if rendermode != 0 {
+        decal_kind = ImpactDecalKind::UnbreakableGlass;
+    }
 
     if let Some(h) = audio.audio_bank.get_or_load_sound(
         &hit_snd,
@@ -2883,10 +3010,7 @@ fn swap_viewmodel_to_knife(
     };
 
     for (vm_ent, _, mut anim) in vm_query.iter_mut() {
-        for (child_ent, mesh_handle, _) in anim.mesh_entities.drain(..) {
-            vfx.meshes.remove(&mesh_handle);
-            commands.entity(child_ent).despawn();
-        }
+        anim.despawn_skinned_children(commands);
         anim.model_id = "models/v_knife.mdl".to_string();
         anim.idle_sequence_index = 0;
         let fps = model_data
@@ -2896,15 +3020,18 @@ fn swap_viewmodel_to_knife(
             .get(3)
             .map_or(30.0, |s| s.fps);
         anim.set_sequence(3, fps, false);
-        anim.mesh_entities = spawn_model_submesh_children(
+        let spawned = model_store.spawn_skinned_model_submesh_children(
             commands,
             vm_ent,
             &model_data,
+            "models/v_knife.mdl",
             3,
             true,
             Some(VIEWMODEL_RENDER_LAYER),
             &mut vfx.meshes,
+            &mut vfx.bindposes,
         );
+        anim.apply_spawned_skin(spawned);
     }
 }
 
@@ -3000,12 +3127,10 @@ fn deploy_viewmodel_sequence(
     images: &mut ResMut<Assets<Image>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     meshes: &mut ResMut<Assets<Mesh>>,
+    bindposes: &mut ResMut<Assets<SkinnedMeshInverseBindposes>>,
 ) {
     let def = get_weapon_def(weapon_id);
-    for (child_ent, mesh_handle, _) in anim.mesh_entities.drain(..) {
-        meshes.remove(&mesh_handle);
-        commands.entity(child_ent).despawn();
-    }
+    anim.despawn_skinned_children(commands);
     if let Some(model_data) = model_store.get_or_load(def.v_model, search_paths, images, materials)
     {
         anim.model_id = def.v_model.to_string();
@@ -3034,15 +3159,18 @@ fn deploy_viewmodel_sequence(
             .get(deploy_anim_idx)
             .map_or(30.0, |s| s.fps);
         anim.set_sequence(deploy_anim_idx, deploy_fps, false);
-        anim.mesh_entities = spawn_model_submesh_children(
+        let spawned = model_store.spawn_skinned_model_submesh_children(
             commands,
             vm_entity,
             &model_data,
+            def.v_model,
             deploy_anim_idx,
             true,
             Some(VIEWMODEL_RENDER_LAYER),
             meshes,
+            bindposes,
         );
+        anim.apply_spawned_skin(spawned);
     }
 }
 
@@ -3075,6 +3203,7 @@ fn fire_single_bullet_trace(
     player_pitch: f32,
     player_yaw: f32,
     recoil: &PlayerRecoil,
+    mut player_ctrl: Option<&mut PlayerController>,
     collision: Option<&goldhub_formats::ir::CollisionModel>,
     model_store: &mut StudioModelStore,
     sprite_store: &mut SpriteStore,
@@ -3259,11 +3388,17 @@ fn fire_single_bullet_trace(
                 .map(|(e, _, gt)| (e, gt.translation(), gt.rotation()))
         });
 
-        let mut hit_breakable: Option<(Entity, f32, BreakableMaterial, u32)> = None;
+        let mut hit_breakable: Option<(Entity, f32, BreakableMaterial, u32, u32)> = None;
         if let Some(ref model_str) = hit_submodel_str {
             for (b_ent, b) in &queries.breakable {
                 if !b.is_broken && b.model == *model_str {
-                    hit_breakable = Some((b_ent, hit_wall_dist, b.material, b.explodemagnitude));
+                    hit_breakable = Some((
+                        b_ent,
+                        hit_wall_dist,
+                        b.material,
+                        b.explodemagnitude,
+                        b.rendermode,
+                    ));
                     break;
                 }
             }
@@ -3276,9 +3411,9 @@ fn fire_single_bullet_trace(
                 }
                 if let Some(t) =
                     ray_intersects_aabb(cur_src, bullet_dir, hit_wall_dist + 4.0, b.bmin, b.bmax)
-                    && hit_breakable.as_ref().is_none_or(|(_, d, _, _)| t < *d)
+                    && hit_breakable.as_ref().is_none_or(|(_, d, _, _, _)| t < *d)
                 {
-                    hit_breakable = Some((b_ent, t, b.material, b.explodemagnitude));
+                    hit_breakable = Some((b_ent, t, b.material, b.explodemagnitude, b.rendermode));
                 }
             }
         }
@@ -3293,9 +3428,10 @@ fn fire_single_bullet_trace(
                 for (b_ent, b) in &queries.breakable {
                     if !b.is_broken
                         && ((b.bmin + b.bmax) * 0.5).distance(ep) < 64.0
-                        && hit_breakable.as_ref().is_none_or(|(_, d, _, _)| t < *d)
+                        && hit_breakable.as_ref().is_none_or(|(_, d, _, _, _)| t < *d)
                     {
-                        hit_breakable = Some((b_ent, t, b.material, b.explodemagnitude));
+                        hit_breakable =
+                            Some((b_ent, t, b.material, b.explodemagnitude, b.rendermode));
                         break;
                     }
                 }
@@ -3314,7 +3450,7 @@ fn fire_single_bullet_trace(
             }
         }
 
-        if let Some((b_ent, b_t, mat, exp_mag)) = hit_breakable
+        if let Some((b_ent, b_t, mat, exp_mag, b_rendermode)) = hit_breakable
             && hit_hostage.as_ref().is_none_or(|(_, h_t)| b_t < *h_t)
         {
             let hit_pos = cur_src + bullet_dir * b_t;
@@ -3339,17 +3475,6 @@ fn fire_single_bullet_trace(
                     events.fire.send(FireTargetEvent {
                         target: breakable.target.clone(),
                     });
-                    if exp_mag > 0 {
-                        spawn_explosion_sprite(
-                            commands,
-                            center,
-                            sprite_store,
-                            &audio.search_paths,
-                            &mut vfx.images,
-                            &mut vfx.materials,
-                            &mut vfx.meshes,
-                        );
-                    }
                 } else {
                     let b_model_idx = breakable
                         .model
@@ -3362,6 +3487,7 @@ fn fire_single_bullet_trace(
                         hit_pos,
                         impact_norm,
                         Some(mat),
+                        b_rendermode,
                         attach_to,
                         b_model_idx,
                         sprite_store,
@@ -3387,6 +3513,7 @@ fn fire_single_bullet_trace(
             if let Ok((_, mut hostage, mut h_anim, mut bounds, mut studio_ent, ht)) =
                 queries.hostage.get_mut(h_ent)
             {
+                let was_dead = hostage.is_dead;
                 hostage.health -= dist_damage;
                 let hit_pos = cur_src + bullet_dir * h_t;
                 let flesh_snd = if ((time.elapsed_secs() * 100.0) as usize).is_multiple_of(2) {
@@ -3416,6 +3543,9 @@ fn fire_single_bullet_trace(
                 );
 
                 if hostage.health > 0.0 {
+                    if !was_dead && let Some(ref mut pc) = player_ctrl {
+                        pc.apply_hostage_penalty(dist_damage, false);
+                    }
                     h_anim.set_sequence(7, 30.0, false);
                     let pain_idx = ((time.elapsed_secs() * 100.0) as usize % 6) + 1;
                     let snd = format!("hostage/hpain/hpain{pain_idx}.wav");
@@ -3430,8 +3560,11 @@ fn fire_single_bullet_trace(
                             Transform::from_translation(ht.translation()),
                         ));
                     }
-                } else if !hostage.is_dead {
+                } else if !was_dead {
                     hostage.is_dead = true;
+                    if let Some(ref mut pc) = player_ctrl {
+                        pc.apply_hostage_penalty(dist_damage, true);
+                    }
                     h_anim.set_sequence(31, 24.0, false);
                     studio_ent.is_solid = false;
                     bounds.mins = Vec3::ZERO;
@@ -3460,8 +3593,8 @@ fn fire_single_bullet_trace(
                 break;
             }
             let hit_pos = cur_src + bullet_dir * hit_wall_dist;
-            // GoldSrc ev_cs16.cpp: if (pe->rendermode != kRenderNormal) return "{bproof1";
-            let hit_mat = if hit_brush.is_some_and(|b| b.rendermode != 0) {
+            let hit_rendermode = hit_brush.map_or(0, |b| b.rendermode);
+            let hit_mat = if hit_rendermode != 0 {
                 Some(BreakableMaterial::UnbreakableGlass)
             } else {
                 None
@@ -3473,6 +3606,7 @@ fn fire_single_bullet_trace(
                 hit_pos,
                 hit_wall_normal,
                 hit_mat,
+                hit_rendermode,
                 attach_to,
                 hit_model_idx,
                 sprite_store,
@@ -3572,6 +3706,7 @@ pub fn weapon_fire_and_reload_system(
                         &mut vfx.images,
                         &mut vfx.materials,
                         &mut vfx.meshes,
+                        &mut vfx.bindposes,
                     );
                 }
             } else {
@@ -3672,6 +3807,9 @@ pub fn weapon_fire_and_reload_system(
 
                         if hostage.health <= 0.0 {
                             hostage.is_dead = true;
+                            if let Some(ref mut pc) = player_ctrl {
+                                pc.apply_hostage_penalty(base_dmg, true);
+                            }
                             anim.set_sequence(31, 24.0, false);
                             bounds.mins = Vec3::ZERO;
                             bounds.maxs = Vec3::ZERO;
@@ -3682,6 +3820,8 @@ pub fn weapon_fire_and_reload_system(
                             ) {
                                 commands.spawn((AudioPlayer::new(h), PlaybackSettings::DESPAWN));
                             }
+                        } else if let Some(ref mut pc) = player_ctrl {
+                            pc.apply_hostage_penalty(base_dmg, false);
                         }
                         break;
                     }
@@ -3747,22 +3887,7 @@ pub fn weapon_fire_and_reload_system(
                             &mut audio.audio_bank,
                             &mut audio.audio_sources,
                         );
-                        let n =
-                            Vec3::new(tr.plane_normal[0], tr.plane_normal[2], -tr.plane_normal[1])
-                                .normalize_or_zero();
-                        let pt = eye_pos + fwd * (reach * tr.fraction);
-                        // CS 1.6 wpn_knife.cpp: CKnife::Smack() emits knife_hitwall1 sound, sparks, and decal,
-                        // but NEVER bullet dust puff spheres.
-                        spawn_wall_sparks(
-                            &mut commands,
-                            pt,
-                            n,
-                            &mut sprite_store,
-                            &audio.search_paths,
-                            &mut vfx.images,
-                            &mut vfx.materials,
-                            &mut vfx.meshes,
-                        );
+                        // Knife hits on walls produce impact audio only (no bullet sparks or smoke puffs).
                     }
                 }
 
@@ -3856,16 +3981,17 @@ pub fn weapon_fire_and_reload_system(
                         Vec3::new(v[0], v[2], -v[1])
                     });
 
-                    let yaw_rad = player_ctrl.as_deref().map_or(0.0, |p| p.yaw);
+                    let yaw_rad = player_ctrl.as_deref().map_or(0.0, |p| p.yaw)
+                        + recoil.punch_yaw.to_radians();
                     let pitch_rad = player_ctrl.as_deref().map_or(0.0, |p| p.pitch);
-                    let pitch_deg = pitch_rad.to_degrees();
+                    let pitch_deg = pitch_rad.to_degrees() + recoil.punch_pitch;
                     let gs_pitch = -pitch_deg;
                     let adj_gs_pitch = if gs_pitch < 0.0 {
                         -10.0 + gs_pitch * (80.0 / 90.0)
                     } else {
                         -10.0 + gs_pitch * (100.0 / 90.0)
                     };
-                    let fl_vel = ((90.0 - adj_gs_pitch) * 6.0).clamp(40.0, 750.0);
+                    let fl_vel = ((90.0 - adj_gs_pitch) * 6.0).clamp(0.0, 750.0);
                     let throw_pitch_rad = (-adj_gs_pitch).to_radians();
                     let throw_dir = Quat::from_rotation_y(yaw_rad)
                         * Quat::from_rotation_x(throw_pitch_rad)
@@ -4126,6 +4252,7 @@ pub fn weapon_fire_and_reload_system(
                         player_pitch,
                         player_yaw,
                         &recoil,
+                        player_ctrl.as_deref_mut(),
                         collision_res.model.as_ref(),
                         &mut model_store,
                         &mut sprite_store,
@@ -4673,6 +4800,7 @@ fn fire_weapon_round(
             player_pitch,
             player_yaw,
             recoil,
+            player_ctrl.as_deref_mut(),
             collision,
             model_store,
             sprite_store,
@@ -4835,6 +4963,7 @@ mod tests {
         app.init_resource::<StudioModelStore>();
         app.init_resource::<SpriteStore>();
         app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
         app.init_resource::<Assets<StandardMaterial>>();
         app.init_resource::<Assets<Image>>();
         app.init_resource::<crate::hud::text_channels::ConsoleOverlayState>();
