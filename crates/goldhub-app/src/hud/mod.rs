@@ -2445,15 +2445,13 @@ fn update_hud_flashlight_system(
     // Authentic CS 1.6 RGB_YELLOWISH (255, 160, 0) / RGB_REDISH (255, 16, 16)
     let (r, g, b) = if bat < 0.20 {
         (1.0, 16.0 / 255.0, 16.0 / 255.0)
+    } else if fl.is_on {
+        (1.0, 215.0 / 255.0, 35.0 / 255.0)
     } else {
         (1.0, 160.0 / 255.0, 0.0)
     };
     let bar_color = Color::srgb(r, g, b);
-    let alpha = if fl.is_on {
-        225.0 / 255.0
-    } else {
-        100.0 / 255.0
-    };
+    let alpha = if fl.is_on { 1.0 } else { 100.0 / 255.0 };
 
     for (mat_node, mut ui_node, mut vis) in &mut beam_query {
         if fl.is_on {
@@ -3379,8 +3377,8 @@ pub fn update_hud_pickup_history_system(
                         lifetime: 0.0,
                     },
                 );
-                if history.entries.len() > 4 {
-                    history.entries.truncate(4);
+                if history.entries.len() > 12 {
+                    history.entries.truncate(12);
                 }
             }
         }
