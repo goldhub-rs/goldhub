@@ -98,6 +98,8 @@ const CS_HUD_GREEN: Color = Color::srgba(0.0, 160.0 / 255.0, 0.0, 0.90);
 const CS_HUD_C4_GREEN: Color = Color::srgba(0.0, 165.0 / 255.0, 0.0, 0.82);
 const CS_HUD_BARTIME_ORANGE: Color = Color::srgb(1.0, 140.0 / 255.0, 0.0);
 const MAX_CARDS_PER_COL: usize = 6;
+const FLASHLIGHT_SPRITE_WIDTH: f32 = 32.0;
+const FLASHLIGHT_CASING_WIDTH: f32 = 30.0;
 
 #[inline]
 fn set_additive_mat(
@@ -1498,7 +1500,7 @@ fn setup_cs_hud(
                     ))),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(31.0),
+                        left: Val::Px(FLASHLIGHT_CASING_WIDTH),
                         top: Val::Px(0.0),
                         display: Display::None,
                         width: Val::Px(16.0),
@@ -2472,7 +2474,8 @@ fn update_hud_flashlight_system(
         }
     }
 
-    let offset = (31.0 * (1.0 - bat)).round();
+    let offset = (FLASHLIGHT_CASING_WIDTH * (1.0 - bat)).round();
+    let max_u = FLASHLIGHT_CASING_WIDTH / FLASHLIGHT_SPRITE_WIDTH;
     for (mat_node, mut ui_node, mut vis) in &mut casing_query {
         *vis = Visibility::Inherited;
         set_additive_mat(
@@ -2480,23 +2483,23 @@ fn update_hud_flashlight_system(
             &mat_node.0,
             None,
             Some(bar_color.with_alpha(alpha)),
-            Some(Vec4::new(0.0, 0.0, 31.0 / 32.0, 1.0)),
+            Some(Vec4::new(0.0, 0.0, max_u, 1.0)),
         );
-        ui_node.width = Val::Px(31.0);
+        ui_node.width = Val::Px(FLASHLIGHT_CASING_WIDTH);
     }
 
     for (mat_node, mut ui_node, mut vis) in &mut full_query {
-        if offset < 31.0 {
+        if offset < FLASHLIGHT_CASING_WIDTH {
             *vis = Visibility::Inherited;
             set_additive_mat(
                 mats,
                 &mat_node.0,
                 None,
                 Some(bar_color.with_alpha(alpha)),
-                Some(Vec4::new(offset / 32.0, 0.0, 31.0 / 32.0, 1.0)),
+                Some(Vec4::new(offset / FLASHLIGHT_SPRITE_WIDTH, 0.0, max_u, 1.0)),
             );
             ui_node.left = Val::Px(offset);
-            ui_node.width = Val::Px((31.0 - offset).max(0.0));
+            ui_node.width = Val::Px((FLASHLIGHT_CASING_WIDTH - offset).max(0.0));
         } else {
             *vis = Visibility::Hidden;
         }
