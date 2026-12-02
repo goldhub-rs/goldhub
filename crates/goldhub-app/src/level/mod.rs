@@ -72,22 +72,19 @@ impl Plugin for LevelPlugin {
 /// so they do not obscure interior map rooms during noclip inspection.
 fn update_sky_brush_visibility_system(
     collision_res: Option<Res<crate::player::LevelCollisionResource>>,
-    cam_query: Query<&GlobalTransform, With<Camera3d>>,
+    player_query: Query<&crate::player::PlayerController>,
     mut sky_query: Query<&mut Visibility, With<MeshMaterial3d<bsp_material::GoldSrcSkyMaterial>>>,
 ) {
     let Some(col) = collision_res.and_then(|r| r.model.clone()) else {
         return;
     };
-    let Ok(cam_gt) = cam_query.get_single() else {
+    let Ok(player) = player_query.get_single() else {
         return;
     };
-    let pos = cam_gt.translation();
+    let o = player.sim.current.origin;
+    let eye = [o[0], o[1], o[2] + player.sim.current.view_height];
     let bsp = goldhub_physics::BspWorldCollision::new(&col);
-    let in_void = bsp.hull_point_contents(
-        &col.hulls[0],
-        col.hulls[0].root_node,
-        [pos.x, -pos.z, pos.y],
-    ) == -2; // CONTENTS_SOLID
+    let in_void = bsp.hull_point_contents(&col.hulls[0], col.hulls[0].root_node, eye) == -2; // CONTENTS_SOLID
     let target = if in_void {
         Visibility::Hidden
     } else {
