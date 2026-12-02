@@ -1489,7 +1489,7 @@ fn setup_cs_hud(
                             },
                         ));
                     });
-                // CS 1.6: Flashlight light beam cone anchored flush against the casing lens (`x + 31px`)
+                // CS 1.6 `flashlight.cpp`: `x += m_iWidth` (`32px`)
                 parent.spawn((
                     HudFlashlightBeam,
                     MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
@@ -1498,7 +1498,7 @@ fn setup_cs_hud(
                     ))),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(31.0),
+                        left: Val::Px(32.0),
                         top: Val::Px(0.0),
                         display: Display::None,
                         width: Val::Px(16.0),
@@ -2442,16 +2442,18 @@ fn update_hud_flashlight_system(
     };
 
     let bat = fl.battery.clamp(0.0, 1.0);
-    // Authentic CS 1.6 RGB_YELLOWISH (255, 160, 0) / RGB_REDISH (255, 16, 16)
+    // Authentic CS 1.6 `flashlight.cpp`: RGB_YELLOWISH (255, 160, 0) / RGB_REDISH (255, 16, 16)
     let (r, g, b) = if bat < 0.20 {
         (1.0, 16.0 / 255.0, 16.0 / 255.0)
-    } else if fl.is_on {
-        (1.0, 215.0 / 255.0, 35.0 / 255.0)
     } else {
         (1.0, 160.0 / 255.0, 0.0)
     };
     let bar_color = Color::srgb(r, g, b);
-    let alpha = if fl.is_on { 1.0 } else { 100.0 / 255.0 };
+    let alpha = if fl.is_on {
+        225.0 / 255.0
+    } else {
+        100.0 / 255.0
+    };
 
     for (mat_node, mut ui_node, mut vis) in &mut beam_query {
         if fl.is_on {
@@ -2472,19 +2474,15 @@ fn update_hud_flashlight_system(
 
     let offset = (32.0 * (1.0 - bat)).round();
     for (mat_node, mut ui_node, mut vis) in &mut casing_query {
-        if offset > 0.0 {
-            *vis = Visibility::Inherited;
-            set_additive_mat(
-                mats,
-                &mat_node.0,
-                None,
-                Some(bar_color.with_alpha(alpha)),
-                Some(Vec4::new(0.0, 0.0, (offset / 32.0).clamp(0.0, 1.0), 1.0)),
-            );
-            ui_node.width = Val::Px(offset.clamp(0.0, 32.0));
-        } else {
-            *vis = Visibility::Hidden;
-        }
+        *vis = Visibility::Inherited;
+        set_additive_mat(
+            mats,
+            &mat_node.0,
+            None,
+            Some(bar_color.with_alpha(alpha)),
+            Some(Vec4::new(0.0, 0.0, 1.0, 1.0)),
+        );
+        ui_node.width = Val::Px(32.0);
     }
 
     for (mat_node, mut ui_node, mut vis) in &mut full_query {
