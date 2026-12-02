@@ -84,7 +84,8 @@ fn update_sky_brush_visibility_system(
     let o = player.sim.current.origin;
     let eye = [o[0], o[1], o[2] + player.sim.current.view_height];
     let bsp = goldhub_physics::BspWorldCollision::new(&col);
-    let in_void = bsp.hull_point_contents(&col.hulls[0], col.hulls[0].root_node, eye) == -2; // CONTENTS_SOLID
+    let contents = bsp.hull_point_contents(&col.hulls[0], col.hulls[0].root_node, eye);
+    let in_void = matches!(contents, -2 | -6); // CONTENTS_SOLID or CONTENTS_SKY
     let target = if in_void {
         Visibility::Hidden
     } else {
