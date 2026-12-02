@@ -1498,7 +1498,7 @@ fn setup_cs_hud(
                     ))),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(29.0),
+                        left: Val::Px(31.0),
                         top: Val::Px(0.0),
                         display: Display::None,
                         width: Val::Px(16.0),
@@ -2472,7 +2472,7 @@ fn update_hud_flashlight_system(
         }
     }
 
-    let offset = (29.0 * (1.0 - bat)).round();
+    let offset = (31.0 * (1.0 - bat)).round();
     for (mat_node, mut ui_node, mut vis) in &mut casing_query {
         *vis = Visibility::Inherited;
         set_additive_mat(
@@ -2480,23 +2480,23 @@ fn update_hud_flashlight_system(
             &mat_node.0,
             None,
             Some(bar_color.with_alpha(alpha)),
-            Some(Vec4::new(0.0, 0.0, 29.0 / 32.0, 1.0)),
+            Some(Vec4::new(0.0, 0.0, 31.0 / 32.0, 1.0)),
         );
-        ui_node.width = Val::Px(29.0);
+        ui_node.width = Val::Px(31.0);
     }
 
     for (mat_node, mut ui_node, mut vis) in &mut full_query {
-        if offset < 29.0 {
+        if offset < 31.0 {
             *vis = Visibility::Inherited;
             set_additive_mat(
                 mats,
                 &mat_node.0,
                 None,
                 Some(bar_color.with_alpha(alpha)),
-                Some(Vec4::new(offset / 32.0, 0.0, 29.0 / 32.0, 1.0)),
+                Some(Vec4::new(offset / 32.0, 0.0, 31.0 / 32.0, 1.0)),
             );
             ui_node.left = Val::Px(offset);
-            ui_node.width = Val::Px((29.0 - offset).max(0.0));
+            ui_node.width = Val::Px((31.0 - offset).max(0.0));
         } else {
             *vis = Visibility::Hidden;
         }
