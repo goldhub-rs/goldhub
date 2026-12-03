@@ -1098,27 +1098,111 @@ fn spawn_tutor_overlay(commands: &mut Commands, engine_font: Handle<Font>) {
         });
 }
 
+#[allow(clippy::too_many_lines)]
 fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
-    commands
+    let frame_bg = Color::srgba_u8(76, 88, 68, 245);
+    let dark_bg = Color::srgba_u8(62, 70, 55, 255);
+    let border_bright = Color::srgba_u8(136, 145, 128, 255);
+    let border_dark = Color::srgba_u8(40, 46, 34, 255);
+    let text_col = Color::srgba_u8(216, 222, 211, 255);
+    let gold_col = Color::srgba_u8(196, 181, 80, 255);
+
+    let root = commands
         .spawn((
             HudConsoleRoot,
-            BackgroundColor(Color::srgba(0.05, 0.06, 0.07, 0.88)),
+            crate::vgui2::VguiWindowKind::Console,
+            crate::vgui2::VguiDraggableWindow::default(),
+            BackgroundColor(frame_bg),
+            BorderColor(border_bright),
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(0.0),
-                left: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Percent(50.0),
+                top: Val::Px(40.0),
+                left: Val::Px(48.0),
+                width: Val::Px(640.0),
+                height: Val::Px(380.0),
                 flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::SpaceBetween,
-                padding: UiRect::all(Val::Px(12.0)),
+                row_gap: Val::Px(6.0),
+                padding: UiRect::all(Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
             GlobalZIndex(90),
             Visibility::Hidden,
         ))
-        .with_children(|console| {
-            console.spawn((
+        .id();
+
+    let title_bar = commands
+        .spawn((
+            crate::vgui2::VguiTitleBar { window: root },
+            Button,
+            BackgroundColor(dark_bg),
+            BorderColor(border_dark),
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(22.0),
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(Val::Px(6.0)),
+                border: UiRect::bottom(Val::Px(1.0)),
+                ..default()
+            },
+        ))
+        .with_children(|bar| {
+            bar.spawn((
+                Text::new("Console"),
+                TextFont {
+                    font: font.clone(),
+                    font_size: 11.5,
+                    font_smoothing: bevy::text::FontSmoothing::None,
+                },
+                TextColor(gold_col),
+            ));
+            bar.spawn((
+                crate::vgui2::VguiCloseButton {
+                    window: root,
+                    kind: crate::vgui2::VguiWindowKind::Console,
+                },
+                Button,
+                BackgroundColor(frame_bg),
+                BorderColor(border_bright),
+                Node {
+                    width: Val::Px(18.0),
+                    height: Val::Px(16.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    Text::new("X"),
+                    TextFont {
+                        font: font.clone(),
+                        font_size: 10.0,
+                        font_smoothing: bevy::text::FontSmoothing::None,
+                    },
+                    TextColor(Color::WHITE),
+                ));
+            });
+        })
+        .id();
+
+    let log_box = commands
+        .spawn((
+            BackgroundColor(dark_bg),
+            BorderColor(border_dark),
+            Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                padding: UiRect::all(Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+        ))
+        .with_children(|body| {
+            body.spawn((
                 HudConsoleBodyText,
                 Text::new(""),
                 TextFont {
@@ -1126,9 +1210,26 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                     font_size: 11.0,
                     font_smoothing: bevy::text::FontSmoothing::None,
                 },
-                TextColor(Color::srgba(0.94, 0.71, 0.09, 1.0)),
+                TextColor(text_col),
             ));
-            console.spawn((
+        })
+        .id();
+
+    let input_box = commands
+        .spawn((
+            BackgroundColor(dark_bg),
+            BorderColor(border_dark),
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(24.0),
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(Val::Px(6.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+        ))
+        .with_children(|inp| {
+            inp.spawn((
                 HudConsoleInputText,
                 Text::new("] "),
                 TextFont {
@@ -1136,9 +1237,14 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                     font_size: 11.5,
                     font_smoothing: bevy::text::FontSmoothing::None,
                 },
-                TextColor(Color::srgba(0.94, 0.71, 0.09, 1.0)),
+                TextColor(gold_col),
             ));
-        });
+        })
+        .id();
+
+    commands
+        .entity(root)
+        .add_children(&[title_bar, log_box, input_box]);
 }
 
 /// Dispatches `HudPrintEvent` messages into localized Center, Talk, Notify (`QFONT`), and Console feeds.

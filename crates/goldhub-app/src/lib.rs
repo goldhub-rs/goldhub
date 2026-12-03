@@ -14,6 +14,7 @@ pub mod mesh_bridge;
 pub mod player;
 pub mod sprite;
 pub mod studio;
+pub mod vgui2;
 pub mod video_settings;
 pub mod window;
 
@@ -84,6 +85,7 @@ pub fn build_goldhub_app() -> App {
         SpritePlugin,
         combat::CombatPlugin,
         hud::HudPlugin,
+        vgui2::Vgui2Plugin,
     ));
 
     app

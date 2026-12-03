@@ -116,12 +116,26 @@ fn cursor_grab_system(
     mouse_button: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mode: Res<CameraControlMode>,
+    menu_opt: Option<Res<crate::vgui2::VguiGameMenuState>>,
+    console_opt: Option<Res<crate::hud::text_channels::ConsoleOverlayState>>,
     mut window_query: Query<&mut Window, With<PrimaryWindow>>,
     mut camera_query: Query<&mut SpectatorCamera>,
 ) {
     let Ok(mut window) = window_query.get_single_mut() else {
         return;
     };
+
+    let ui_open =
+        menu_opt.as_ref().is_some_and(|m| m.open) || console_opt.as_ref().is_some_and(|c| c.open);
+
+    if ui_open || keyboard.just_pressed(KeyCode::Escape) {
+        window.cursor_options.grab_mode = CursorGrabMode::None;
+        window.cursor_options.visible = true;
+        for mut cam in &mut camera_query {
+            cam.is_active = false;
+        }
+        return;
+    }
 
     if mouse_button.just_pressed(MouseButton::Left) {
         window.cursor_options.grab_mode = CursorGrabMode::Locked;
@@ -130,14 +144,6 @@ fn cursor_grab_system(
             for mut cam in &mut camera_query {
                 cam.is_active = true;
             }
-        }
-    }
-
-    if keyboard.just_pressed(KeyCode::Escape) {
-        window.cursor_options.grab_mode = CursorGrabMode::None;
-        window.cursor_options.visible = true;
-        for mut cam in &mut camera_query {
-            cam.is_active = false;
         }
     }
 }

@@ -2077,14 +2077,14 @@ fn setup_cs_hud(
     commands
         .spawn((
             HudScoreboardRoot,
-            BackgroundColor(Color::srgba(0.07, 0.08, 0.09, 0.86)),
-            BorderColor(Color::srgba(0.45, 0.45, 0.45, 0.80)),
+            BackgroundColor(Color::srgba_u8(14, 16, 18, 210)),
+            BorderColor(Color::srgba_u8(136, 145, 128, 200)),
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Percent(25.0),
-                top: Val::Percent(20.0),
-                width: Val::Percent(50.0),
-                padding: UiRect::all(Val::Px(14.0)),
+                left: Val::Percent(18.0),
+                top: Val::Percent(14.0),
+                width: Val::Percent(64.0),
+                padding: UiRect::all(Val::Px(12.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),
@@ -2102,7 +2102,7 @@ fn setup_cs_hud(
                     font_size: 11.5,
                     font_smoothing: bevy::text::FontSmoothing::None,
                 },
-                TextColor(Color::srgba(1.0, 0.72, 0.18, 0.96)),
+                TextColor(Color::srgba_u8(196, 181, 80, 255)),
             ));
         });
 
@@ -3664,13 +3664,22 @@ fn update_hud_scoreboard_system(
         _ => "Spectator",
     };
     let text = format!(
-        "Counter-Strike 1.6  |  CT {} : {} T\n\n\
-         Team: {team_label}\n\
-         Player: LocalPlayer   |   Money: ${}   |   HP: {:.0}   |   Ping: 0 ms",
+        "Counter-Strike 1.6  |  CT {} : {} T\n\
+         --------------------------------------------------------------\n\
+         {:<24} {:>8} {:>8} {:>10}\n\
+         --------------------------------------------------------------\n\
+         [{team_label}]\n\
+         {:<24} {:>8} {:>8} {:>10}",
         rules_state.rules.ct_score,
         rules_state.rules.t_score,
-        player.money,
-        player.health.max(0.0),
+        "Player",
+        "Score",
+        "Deaths",
+        "Latency",
+        "LocalPlayer",
+        0,
+        0,
+        "0 ms",
     );
     for mut body in &mut body_q {
         if **body != text {
