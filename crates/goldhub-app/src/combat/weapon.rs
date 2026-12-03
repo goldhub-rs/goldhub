@@ -1011,6 +1011,7 @@ pub fn handle_round_reset_combat_system(
         &mut PlayerRecoil,
     )>,
     mut vm_query: Query<(Entity, &mut StudioAnimatedModel), With<ViewModelWeapon>>,
+    mut pickup_events: EventWriter<crate::hud::ItemPickupEvent>,
 ) {
     if reset_events.read().last().is_none() {
         return;
@@ -1033,6 +1034,27 @@ pub fn handle_round_reset_combat_system(
         }
         fresh.active_slot = 3;
         *inv = fresh;
+        for slot_data in [inv.slot3, inv.slot2, inv.slot1, inv.slot5] {
+            if let Some(wid) = slot_data.id {
+                pickup_events.send(crate::hud::ItemPickupEvent {
+                    weapon_id: Some(wid),
+                    ammo_caliber: None,
+                    is_defuser: false,
+                    is_kevlar: false,
+                });
+                if slot_data.reserve > 0 {
+                    let cal = get_weapon_def(wid).caliber;
+                    if cal != goldhub_game_cstrike::AmmoCaliber::None {
+                        pickup_events.send(crate::hud::ItemPickupEvent {
+                            weapon_id: None,
+                            ammo_caliber: Some(cal),
+                            is_defuser: false,
+                            is_kevlar: false,
+                        });
+                    }
+                }
+            }
+        }
         player.anim_shoot_timer = 0.0;
         player.anim_shoot_retrigger = false;
         let knife_slot = inv.slot3;

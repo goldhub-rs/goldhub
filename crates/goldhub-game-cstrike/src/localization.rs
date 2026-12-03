@@ -42,6 +42,8 @@ pub const fn builtin_fallback(key: &str) -> Option<&'static str> {
         Some("You picked up the bomb!")
     } else if str_eq(clean, "Got_defuser") {
         Some("You picked up a defuser kit!")
+    } else if str_eq(clean, "Game_dropped_bomb") {
+        Some("You dropped the bomb!")
     } else if str_eq(clean, "Game_bomb_drop") {
         Some("%s1 dropped the bomb")
     } else if str_eq(clean, "Game_bomb_pickup") {

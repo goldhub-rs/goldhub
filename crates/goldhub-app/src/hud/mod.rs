@@ -98,6 +98,8 @@ const CS_HUD_GREEN: Color = Color::srgba(0.0, 160.0 / 255.0, 0.0, 0.90);
 const CS_HUD_C4_GREEN: Color = Color::srgba(0.0, 165.0 / 255.0, 0.0, 0.82);
 const CS_HUD_BARTIME_ORANGE: Color = Color::srgb(1.0, 140.0 / 255.0, 0.0);
 const MAX_CARDS_PER_COL: usize = 6;
+const FLASHLIGHT_SPRITE_WIDTH: f32 = 32.0;
+const FLASHLIGHT_CASING_WIDTH: f32 = 30.0;
 
 #[inline]
 fn set_additive_mat(
@@ -1489,7 +1491,7 @@ fn setup_cs_hud(
                             },
                         ));
                     });
-                // CS 1.6: Flashlight light beam cone anchored flush against the casing lens (`x + 30px`)
+                // CS 1.6 `flashlight.cpp`: `x += m_iWidth` (`32px`)
                 parent.spawn((
                     HudFlashlightBeam,
                     MaterialNode(additive_mats.add(HudAdditiveMaterial::new(
@@ -1498,7 +1500,7 @@ fn setup_cs_hud(
                     ))),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(30.0),
+                        left: Val::Px(FLASHLIGHT_CASING_WIDTH),
                         top: Val::Px(0.0),
                         display: Display::None,
                         width: Val::Px(16.0),
@@ -2442,7 +2444,7 @@ fn update_hud_flashlight_system(
     };
 
     let bat = fl.battery.clamp(0.0, 1.0);
-    // Authentic CS 1.6 RGB_YELLOWISH (255, 160, 0) / RGB_REDISH (255, 16, 16)
+    // Authentic CS 1.6 `flashlight.cpp`: RGB_YELLOWISH (255, 160, 0) / RGB_REDISH (255, 16, 16)
     let (r, g, b) = if bat < 0.20 {
         (1.0, 16.0 / 255.0, 16.0 / 255.0)
     } else {
@@ -2472,35 +2474,32 @@ fn update_hud_flashlight_system(
         }
     }
 
-    let offset = (32.0 * (1.0 - bat)).round();
+    let offset = (FLASHLIGHT_CASING_WIDTH * (1.0 - bat)).round();
+    let max_u = FLASHLIGHT_CASING_WIDTH / FLASHLIGHT_SPRITE_WIDTH;
     for (mat_node, mut ui_node, mut vis) in &mut casing_query {
-        if offset > 0.0 {
-            *vis = Visibility::Inherited;
-            set_additive_mat(
-                mats,
-                &mat_node.0,
-                None,
-                Some(bar_color.with_alpha(alpha)),
-                Some(Vec4::new(0.0, 0.0, (offset / 32.0).clamp(0.0, 1.0), 1.0)),
-            );
-            ui_node.width = Val::Px(offset.clamp(0.0, 32.0));
-        } else {
-            *vis = Visibility::Hidden;
-        }
+        *vis = Visibility::Inherited;
+        set_additive_mat(
+            mats,
+            &mat_node.0,
+            None,
+            Some(bar_color.with_alpha(alpha)),
+            Some(Vec4::new(0.0, 0.0, max_u, 1.0)),
+        );
+        ui_node.width = Val::Px(FLASHLIGHT_CASING_WIDTH);
     }
 
     for (mat_node, mut ui_node, mut vis) in &mut full_query {
-        if offset < 32.0 {
+        if offset < FLASHLIGHT_CASING_WIDTH {
             *vis = Visibility::Inherited;
             set_additive_mat(
                 mats,
                 &mat_node.0,
                 None,
                 Some(bar_color.with_alpha(alpha)),
-                Some(Vec4::new(offset / 32.0, 0.0, 1.0, 1.0)),
+                Some(Vec4::new(offset / FLASHLIGHT_SPRITE_WIDTH, 0.0, max_u, 1.0)),
             );
             ui_node.left = Val::Px(offset);
-            ui_node.width = Val::Px((32.0 - offset).max(0.0));
+            ui_node.width = Val::Px((FLASHLIGHT_CASING_WIDTH - offset).max(0.0));
         } else {
             *vis = Visibility::Hidden;
         }
@@ -2546,8 +2545,8 @@ fn update_hud_timer_system(
     let color = if is_c4_planted {
         Color::NONE
     } else if !is_round_end && secs <= 20.0 {
-        let blink_period = (secs / 40.0 + 0.1).max(0.05);
-        if ((time.elapsed_secs() / blink_period) as u32).is_multiple_of(2) {
+        // CS 1.6 CHudTimer steady blink (~0.45s half-period)
+        if ((time.elapsed_secs() / 0.45) as u32).is_multiple_of(2) {
             CS_HUD_RED
         } else {
             CS_HUD_AMBER
@@ -3379,8 +3378,8 @@ pub fn update_hud_pickup_history_system(
                         lifetime: 0.0,
                     },
                 );
-                if history.entries.len() > 4 {
-                    history.entries.truncate(4);
+                if history.entries.len() > 12 {
+                    history.entries.truncate(12);
                 }
             }
         }

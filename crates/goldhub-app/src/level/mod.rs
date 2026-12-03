@@ -60,10 +60,41 @@ impl Plugin for LevelPlugin {
             Update,
             (
                 skybox::update_skybox_position,
+                update_sky_brush_visibility_system,
                 update_viewmodel_dynamic_lighting_system,
                 update_bsp_materials_dynamic_system,
             ),
         );
+    }
+}
+
+/// Hides `sky` brush occluders when the camera is outside the map (`CONTENTS_SOLID` / void)
+/// so they do not obscure interior map rooms during noclip inspection.
+fn update_sky_brush_visibility_system(
+    collision_res: Option<Res<crate::player::LevelCollisionResource>>,
+    player_query: Query<&crate::player::PlayerController>,
+    mut sky_query: Query<&mut Visibility, With<MeshMaterial3d<bsp_material::GoldSrcSkyMaterial>>>,
+) {
+    let Some(col) = collision_res.and_then(|r| r.model.clone()) else {
+        return;
+    };
+    let Ok(player) = player_query.get_single() else {
+        return;
+    };
+    let o = player.sim.current.origin;
+    let eye = [o[0], o[1], o[2] + player.sim.current.view_height];
+    let bsp = goldhub_physics::BspWorldCollision::new(&col);
+    let contents = bsp.hull_point_contents(&col.hulls[0], col.hulls[0].root_node, eye);
+    let in_void = matches!(contents, -2 | -6); // CONTENTS_SOLID or CONTENTS_SKY
+    let target = if in_void {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut vis in &mut sky_query {
+        if *vis != target {
+            *vis = target;
+        }
     }
 }
 
