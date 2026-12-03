@@ -2545,8 +2545,8 @@ fn update_hud_timer_system(
     let color = if is_c4_planted {
         Color::NONE
     } else if !is_round_end && secs <= 20.0 {
-        let blink_period = (secs / 40.0 + 0.1).max(0.05);
-        if ((time.elapsed_secs() / blink_period) as u32).is_multiple_of(2) {
+        // CS 1.6 CHudTimer steady blink (~0.45s half-period)
+        if ((time.elapsed_secs() / 0.45) as u32).is_multiple_of(2) {
             CS_HUD_RED
         } else {
             CS_HUD_AMBER
