@@ -23,9 +23,13 @@ pub struct VguiGameMenuButton {
     pub was_hovered: bool,
 }
 
+#[derive(Component)]
+pub struct VguiGameMenuLogoButton;
+
 #[derive(Resource, Debug, Default)]
 pub struct VguiGameMenuState {
     pub open: bool,
+    pub cascade_timer: f32,
 }
 
 /// Spawns `GameMenu.res` bottom-left menu and optional `BackgroundLayout.txt` backdrop.
@@ -152,17 +156,19 @@ pub fn spawn_game_menu_system(
         commands.entity(menu_root).add_child(btn);
     }
 
-    // Bottom-left Counter-Strike logo (`resource/game_menu.tga`, 207x32)
+    // Bottom-left Counter-Strike clickable logo (`resource/game_menu.tga`, 207x32)
     if let Some(sp) = search_paths.as_deref()
         && let Some(logo_handle) = load_vgui_tga("resource/game_menu.tga", sp, &mut images)
     {
         let logo = commands
             .spawn((
+                VguiGameMenuLogoButton,
+                Button,
                 ImageNode::new(logo_handle),
                 Node {
                     width: Val::Px(207.0),
                     height: Val::Px(32.0),
-                    margin: UiRect::top(Val::Px(10.0)),
+                    margin: UiRect::top(Val::Px(8.0)),
                     ..default()
                 },
             ))
@@ -226,20 +232,15 @@ pub fn update_game_menu_system(
             *vis = target_vis;
         }
     }
-    let (sw, sh) = windows
+    let (sw, _sh) = windows
         .get_single()
         .map_or((1024.0, 768.0), |w| (w.width(), w.height()));
-    let menu_inset = schemes
-        .tracker
-        .string("InGameDesktop/GameMenuInset")
-        .and_then(|s| s.parse::<f32>().ok())
-        .unwrap_or(32.0);
     for (mut vis, mut node) in &mut vis_q.p1() {
         if *vis != target_vis {
             *vis = target_vis;
         }
         node.left = Val::Px(scale_x(15.0, sw));
-        node.bottom = Val::Px(scale_y(menu_inset, sh));
+        node.bottom = Val::Px(8.0);
     }
 
     if !menu_state.open {

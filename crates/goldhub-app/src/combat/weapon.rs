@@ -4343,7 +4343,7 @@ pub fn weapon_fire_and_reload_system(
         if state.burst_timer <= 0.0 {
             state.burst_shots_remaining -= 1;
             let is_famas = state.id == WeaponId::Famas;
-            state.burst_timer = if is_famas { 0.05 } else { 0.1 };
+            state.burst_timer = 0.05;
             let burst_spread = if is_famas { 0.03 } else { 0.05 };
             if state.clip > 0 {
                 state.clip -= 1;

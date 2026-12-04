@@ -471,6 +471,7 @@ pub fn update_ingame_menus_system(
                 && (c.control_name == "MouseOverPanelButton" || c.control_name == "Button")
                 && !c.field_name.eq_ignore_ascii_case("spetsnaz")
                 && !c.field_name.eq_ignore_ascii_case("militia")
+                && !c.field_name.eq_ignore_ascii_case("vipbutton")
         })
         .take(11)
         .collect();

@@ -1344,56 +1344,63 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
         })
         .id();
 
+    // Autocomplete hint bar (hidden when empty) + borderless resizer triangle overlaid on bottom-right corner
     let completion_row = commands
-        .spawn(Node {
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            ..default()
-        })
-        .with_children(|r| {
-            r.spawn((
-                HudConsoleCompletionText,
-                Text::new(""),
-                TextFont {
-                    font,
-                    font_size: 11.0,
-                    font_smoothing: bevy::text::FontSmoothing::None,
-                },
-                TextColor(gold_col),
-            ));
-            r.spawn((
-                crate::vgui2::VguiResizeHandle { window: root },
-                Button,
-                BackgroundColor(track_bg),
-                BorderColor(border_bright),
+        .spawn((
+            HudConsoleCompletionText,
+            Text::new(""),
+            TextFont {
+                font,
+                font_size: 11.0,
+                font_smoothing: bevy::text::FontSmoothing::None,
+            },
+            TextColor(gold_col),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(8.0),
+                bottom: Val::Px(-18.0),
+                ..default()
+            },
+        ))
+        .id();
+
+    let resize_grip = commands
+        .spawn((
+            crate::vgui2::VguiResizeHandle { window: root },
+            Button,
+            BackgroundColor(Color::NONE),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(2.0),
+                bottom: Val::Px(2.0),
+                width: Val::Px(14.0),
+                height: Val::Px(14.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_children(|grip| {
+            grip.spawn((
+                crate::vgui2::VguiResizerIconSlot,
+                ImageNode::default(),
                 Node {
                     width: Val::Px(14.0),
                     height: Val::Px(14.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
-            ))
-            .with_children(|grip| {
-                grip.spawn((
-                    crate::vgui2::VguiResizerIconSlot,
-                    ImageNode::default(),
-                    Node {
-                        width: Val::Px(12.0),
-                        height: Val::Px(12.0),
-                        ..default()
-                    },
-                    Visibility::Hidden,
-                ));
-            });
+                Visibility::Hidden,
+            ));
         })
         .id();
 
-    commands
-        .entity(root)
-        .add_children(&[title_bar, history_row, bottom_row, completion_row]);
+    commands.entity(root).add_children(&[
+        title_bar,
+        history_row,
+        bottom_row,
+        completion_row,
+        resize_grip,
+    ]);
 }
 
 /// Dispatches `HudPrintEvent` messages into localized Center, Talk, Notify (`QFONT`), and Console feeds.
