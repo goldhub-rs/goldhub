@@ -132,22 +132,21 @@ fn bind_vgui_console_tga_icons_system(
 }
 
 fn load_vgui2_resources_system(
-    mut commands: Commands,
     search_paths: Option<Res<GameSearchPaths>>,
     mut images: ResMut<Assets<Image>>,
+    mut schemes: ResMut<VguiSchemes>,
+    mut loc: ResMut<VguiLocalization>,
+    mut icons: ResMut<VguiIcons>,
 ) {
     let Some(sp) = search_paths.as_deref() else {
         return;
     };
-    let schemes = VguiSchemes::load(sp);
-    let loc = VguiLocalization::load(sp, "english");
-    let icons = VguiIcons {
+    *schemes = VguiSchemes::load(sp);
+    *loc = VguiLocalization::load(sp, "russian");
+    *icons = VguiIcons {
         close_icon: vdf::load_vgui_tga("resource/icon_close.tga", sp, &mut images),
         resizer_icon: vdf::load_vgui_tga("resource/icon_resizer.tga", sp, &mut images),
     };
-    commands.insert_resource(schemes);
-    commands.insert_resource(loc);
-    commands.insert_resource(icons);
 }
 
 #[allow(clippy::too_many_arguments)]

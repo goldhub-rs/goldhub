@@ -19,6 +19,9 @@ pub struct VguiScoreBoardRoot;
 pub struct VguiScoreBoardHeaderName;
 
 #[derive(Component)]
+pub struct VguiScoreBoardSectionBox(pub usize);
+
+#[derive(Component)]
 pub struct VguiScoreBoardSectionHeader(pub usize); // 0 = T, 1 = CT, 2 = Spec
 
 #[derive(Component)]
@@ -160,6 +163,7 @@ pub fn spawn_scoreboard_system(
     for (sec_id, sec_title, sec_col) in sections {
         let sec_hdr = commands
             .spawn((
+                VguiScoreBoardSectionBox(sec_id),
                 Node {
                     width: Val::Percent(100.0),
                     height: Val::Px(22.0),
@@ -250,9 +254,26 @@ pub fn update_scoreboard_system(
     rules_state: Res<CsGameRulesState>,
     player_query: Query<&PlayerController>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut root_q: Query<(&mut Visibility, &mut Node), With<VguiScoreBoardRoot>>,
+    mut root_q: Query<
+        (&mut Visibility, &mut Node),
+        (
+            With<VguiScoreBoardRoot>,
+            Without<VguiScoreBoardSectionBox>,
+            Without<VguiScoreBoardRow>,
+        ),
+    >,
+    mut sec_box_q: Query<
+        (&VguiScoreBoardSectionBox, &mut Node),
+        (Without<VguiScoreBoardRoot>, Without<VguiScoreBoardRow>),
+    >,
     mut sec_q: Query<(&VguiScoreBoardSectionHeader, &mut Text)>,
-    mut row_q: Query<(&VguiScoreBoardRow, &mut Visibility), Without<VguiScoreBoardRoot>>,
+    mut row_q: Query<
+        (&VguiScoreBoardRow, &mut Visibility, &mut Node),
+        (
+            Without<VguiScoreBoardRoot>,
+            Without<VguiScoreBoardSectionBox>,
+        ),
+    >,
     mut cell_q: Query<
         (&VguiScoreBoardCell, &mut Text, &mut TextColor),
         Without<VguiScoreBoardSectionHeader>,
@@ -315,14 +336,23 @@ pub fn update_scoreboard_system(
         }
     }
 
+    for (sec_box, mut node) in &mut sec_box_q {
+        node.display = if sec_box.0 == active_sec {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
     // Row 0 = first row of Terrorists, Row 2 = first row of CT, Row 4 = first row of Spectators
     let active_row = match active_sec {
         0 => 0usize,
         1 => 2usize,
         _ => 4usize,
     };
-    for (row, mut vis) in &mut row_q {
-        let target = if row.0 == active_row {
+    for (row, mut vis, mut node) in &mut row_q {
+        let is_active = row.0 == active_row;
+        let target = if is_active {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -330,6 +360,11 @@ pub fn update_scoreboard_system(
         if *vis != target {
             *vis = target;
         }
+        node.display = if is_active {
+            Display::Flex
+        } else {
+            Display::None
+        };
     }
 
     let client = &schemes.client;

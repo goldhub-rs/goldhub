@@ -1300,6 +1300,8 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 BorderColor(border_dark),
                 Node {
                     flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_width: Val::Px(0.0),
                     height: Val::Px(24.0),
                     align_items: AlignItems::Center,
                     padding: UiRect::horizontal(Val::Px(6.0)),
@@ -1328,6 +1330,8 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 BorderColor(border_bright),
                 Node {
                     width: Val::Px(64.0),
+                    min_width: Val::Px(64.0),
+                    flex_shrink: 0.0,
                     height: Val::Px(24.0),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
