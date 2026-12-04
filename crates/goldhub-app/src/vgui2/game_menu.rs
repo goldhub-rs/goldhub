@@ -152,6 +152,24 @@ pub fn spawn_game_menu_system(
         commands.entity(menu_root).add_child(btn);
     }
 
+    // Bottom-left Counter-Strike logo (`resource/game_menu.tga`, 207x32)
+    if let Some(sp) = search_paths.as_deref()
+        && let Some(logo_handle) = load_vgui_tga("resource/game_menu.tga", sp, &mut images)
+    {
+        let logo = commands
+            .spawn((
+                ImageNode::new(logo_handle),
+                Node {
+                    width: Val::Px(207.0),
+                    height: Val::Px(32.0),
+                    margin: UiRect::top(Val::Px(10.0)),
+                    ..default()
+                },
+            ))
+            .id();
+        commands.entity(menu_root).add_child(logo);
+    }
+
     let _ = backdrop;
 }
 

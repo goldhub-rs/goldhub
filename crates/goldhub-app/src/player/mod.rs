@@ -1017,7 +1017,7 @@ fn controller_toggle_system(
         tracing::info!(team = ?player.team, has_defuser = player.has_defuser, "Switched player team (F6)");
     }
 
-    if keyboard.just_pressed(KeyCode::KeyM) || keyboard.just_pressed(KeyCode::F3) {
+    if keyboard.just_pressed(KeyCode::F3) {
         let Ok((transform, mut player, mut spec)) = query.get_single_mut() else {
             return;
         };

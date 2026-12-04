@@ -37,9 +37,10 @@ pub enum VguiWindowKind {
 pub struct VguiDraggableWindow {
     pub dragging: bool,
     pub drag_offset: Vec2,
-    pub resizing: bool,
+    /// Bitmask of active resize edges: 1=left, 2=right, 4=top, 8=bottom.
+    pub resize_edges: u8,
     pub resize_start_cursor: Vec2,
-    pub resize_start_size: Vec2,
+    pub resize_start_rect: Vec4, // (left, top, width, height)
     pub min_size: Vec2,
 }
 
@@ -149,82 +150,213 @@ fn load_vgui2_resources_system(
     };
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn vgui_window_drag_and_resize_system(
+    mut commands: Commands,
     mouse: Res<ButtonInput<MouseButton>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
     title_q: Query<(&Interaction, &VguiTitleBar)>,
     resize_q: Query<(&Interaction, &VguiResizeHandle)>,
-    mut win_q: Query<(&mut Node, &mut VguiDraggableWindow)>,
+    mut win_q: Query<(&mut Node, &mut VguiDraggableWindow, &Visibility)>,
 ) {
-    let Ok(win) = windows.get_single() else {
+    const EDGE_GRIP: f32 = 6.0;
+    let Ok((win_ent, win)) = windows.get_single() else {
         return;
     };
     let Some(cursor) = win.cursor_position() else {
-        for (_, mut drag) in &mut win_q {
+        for (_, mut drag, _) in &mut win_q {
             drag.dragging = false;
-            drag.resizing = false;
+            drag.resize_edges = 0;
         }
         return;
     };
 
-    if mouse.just_pressed(MouseButton::Left) {
-        for (interaction, title) in &title_q {
-            if *interaction == Interaction::Pressed
-                && let Ok((node, mut drag)) = win_q.get_mut(title.window)
-            {
-                let left = match node.left {
-                    Val::Px(v) => v,
-                    _ => 40.0,
-                };
-                let top = match node.top {
-                    Val::Px(v) => v,
-                    _ => 40.0,
-                };
-                drag.dragging = true;
-                drag.drag_offset = cursor - Vec2::new(left, top);
+    let mut hover_edges: u8 = 0;
+    for (node, drag, vis) in &win_q {
+        if *vis == Visibility::Hidden {
+            continue;
+        }
+        if drag.resize_edges != 0 {
+            hover_edges = drag.resize_edges;
+            break;
+        }
+        let Val::Px(left) = node.left else { continue };
+        let Val::Px(top) = node.top else { continue };
+        let Val::Px(width) = node.width else {
+            continue;
+        };
+        let Val::Px(height) = node.height else {
+            continue;
+        };
+        let in_x = cursor.x >= left - EDGE_GRIP && cursor.x <= left + width + EDGE_GRIP;
+        let in_y = cursor.y >= top - EDGE_GRIP && cursor.y <= top + height + EDGE_GRIP;
+        if in_x && in_y {
+            let mut edges = 0u8;
+            if (cursor.x - left).abs() <= EDGE_GRIP {
+                edges |= 1;
+            } else if (cursor.x - (left + width)).abs() <= EDGE_GRIP {
+                edges |= 2;
+            }
+            if (cursor.y - top).abs() <= EDGE_GRIP {
+                edges |= 4;
+            } else if (cursor.y - (top + height)).abs() <= EDGE_GRIP {
+                edges |= 8;
+            }
+            if edges != 0 {
+                hover_edges = edges;
+                break;
             }
         }
-        for (interaction, handle) in &resize_q {
-            if *interaction == Interaction::Pressed
-                && let Ok((node, mut drag)) = win_q.get_mut(handle.window)
-            {
-                let width = match node.width {
-                    Val::Px(v) => v,
-                    _ => 560.0,
-                };
-                let height = match node.height {
-                    Val::Px(v) => v,
-                    _ => 400.0,
-                };
-                drag.resizing = true;
-                drag.resize_start_cursor = cursor;
-                drag.resize_start_size = Vec2::new(width, height);
+    }
+
+    let cursor_icon = match hover_edges {
+        1 | 2 => bevy::window::SystemCursorIcon::EwResize,
+        4 | 8 => bevy::window::SystemCursorIcon::NsResize,
+        5 | 10 => bevy::window::SystemCursorIcon::NwseResize,
+        6 | 9 => bevy::window::SystemCursorIcon::NeswResize,
+        _ => bevy::window::SystemCursorIcon::Default,
+    };
+    commands
+        .entity(win_ent)
+        .insert(bevy::winit::cursor::CursorIcon::System(cursor_icon));
+
+    if mouse.just_pressed(MouseButton::Left) {
+        let mut started_resize = false;
+        for (node, mut drag, vis) in &mut win_q {
+            if *vis == Visibility::Hidden {
+                continue;
+            }
+            let left = match node.left {
+                Val::Px(v) => v,
+                _ => 40.0,
+            };
+            let top = match node.top {
+                Val::Px(v) => v,
+                _ => 40.0,
+            };
+            let width = match node.width {
+                Val::Px(v) => v,
+                _ => 560.0,
+            };
+            let height = match node.height {
+                Val::Px(v) => v,
+                _ => 400.0,
+            };
+            let in_x = cursor.x >= left - EDGE_GRIP && cursor.x <= left + width + EDGE_GRIP;
+            let in_y = cursor.y >= top - EDGE_GRIP && cursor.y <= top + height + EDGE_GRIP;
+            if in_x && in_y {
+                let mut edges = 0u8;
+                if (cursor.x - left).abs() <= EDGE_GRIP {
+                    edges |= 1;
+                } else if (cursor.x - (left + width)).abs() <= EDGE_GRIP {
+                    edges |= 2;
+                }
+                if (cursor.y - top).abs() <= EDGE_GRIP {
+                    edges |= 4;
+                } else if (cursor.y - (top + height)).abs() <= EDGE_GRIP {
+                    edges |= 8;
+                }
+                if edges != 0 {
+                    drag.resize_edges = edges;
+                    drag.resize_start_cursor = cursor;
+                    drag.resize_start_rect = Vec4::new(left, top, width, height);
+                    started_resize = true;
+                    break;
+                }
+            }
+        }
+        if !started_resize {
+            for (interaction, handle) in &resize_q {
+                if *interaction == Interaction::Pressed
+                    && let Ok((node, mut drag, _)) = win_q.get_mut(handle.window)
+                {
+                    let left = match node.left {
+                        Val::Px(v) => v,
+                        _ => 40.0,
+                    };
+                    let top = match node.top {
+                        Val::Px(v) => v,
+                        _ => 40.0,
+                    };
+                    let width = match node.width {
+                        Val::Px(v) => v,
+                        _ => 560.0,
+                    };
+                    let height = match node.height {
+                        Val::Px(v) => v,
+                        _ => 400.0,
+                    };
+                    drag.resize_edges = 2 | 8; // bottom-right
+                    drag.resize_start_cursor = cursor;
+                    drag.resize_start_rect = Vec4::new(left, top, width, height);
+                    started_resize = true;
+                }
+            }
+        }
+        if !started_resize {
+            for (interaction, title) in &title_q {
+                if *interaction == Interaction::Pressed
+                    && let Ok((node, mut drag, _)) = win_q.get_mut(title.window)
+                {
+                    let left = match node.left {
+                        Val::Px(v) => v,
+                        _ => 40.0,
+                    };
+                    let top = match node.top {
+                        Val::Px(v) => v,
+                        _ => 40.0,
+                    };
+                    drag.dragging = true;
+                    drag.drag_offset = cursor - Vec2::new(left, top);
+                }
             }
         }
     }
 
     if !mouse.pressed(MouseButton::Left) {
-        for (_, mut drag) in &mut win_q {
+        for (_, mut drag, _) in &mut win_q {
             drag.dragging = false;
-            drag.resizing = false;
+            drag.resize_edges = 0;
         }
         return;
     }
 
-    for (mut node, drag) in &mut win_q {
+    for (mut node, drag, _) in &mut win_q {
         if drag.dragging {
             let next = cursor - drag.drag_offset;
             node.left = Val::Px(next.x.clamp(0.0, (win.width() - 100.0).max(0.0)));
             node.top = Val::Px(next.y.clamp(0.0, (win.height() - 40.0).max(0.0)));
-        } else if drag.resizing {
+        } else if drag.resize_edges != 0 {
             let delta = cursor - drag.resize_start_cursor;
             let min_w = drag.min_size.x.max(200.0);
             let min_h = drag.min_size.y.max(140.0);
-            let new_w = (drag.resize_start_size.x + delta.x).clamp(min_w, win.width());
-            let new_h = (drag.resize_start_size.y + delta.y).clamp(min_h, win.height());
-            node.width = Val::Px(new_w);
-            node.height = Val::Px(new_h);
+            let mut l = drag.resize_start_rect.x;
+            let mut t = drag.resize_start_rect.y;
+            let mut w = drag.resize_start_rect.z;
+            let mut h = drag.resize_start_rect.w;
+
+            if (drag.resize_edges & 2) != 0 {
+                w = (w + delta.x).clamp(min_w, win.width() - l);
+            }
+            if (drag.resize_edges & 1) != 0 {
+                let max_dx = w - min_w;
+                let dx = delta.x.clamp(-l, max_dx);
+                l += dx;
+                w -= dx;
+            }
+            if (drag.resize_edges & 8) != 0 {
+                h = (h + delta.y).clamp(min_h, win.height() - t);
+            }
+            if (drag.resize_edges & 4) != 0 {
+                let max_dy = h - min_h;
+                let dy = delta.y.clamp(-t, max_dy);
+                t += dy;
+                h -= dy;
+            }
+            node.left = Val::Px(l);
+            node.top = Val::Px(t);
+            node.width = Val::Px(w);
+            node.height = Val::Px(h);
         }
     }
 }

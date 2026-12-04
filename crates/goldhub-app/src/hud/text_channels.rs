@@ -1199,15 +1199,6 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                     },
                     Visibility::Hidden,
                 ));
-                btn.spawn((
-                    Text::new("X"),
-                    TextFont {
-                        font: font.clone(),
-                        font_size: 10.0,
-                        font_smoothing: bevy::text::FontSmoothing::None,
-                    },
-                    TextColor(border_bright),
-                ));
             });
         })
         .id();
