@@ -341,30 +341,6 @@ pub fn update_ingame_menus_system(
         )>,
         Query<(&VguiInGameMenuButtonText, &mut Text)>,
     )>,
-    mut info_sets: ParamSet<(
-        Query<(&mut Visibility, &mut Node), With<VguiInGameInfoPanel>>,
-        Query<(&mut ImageNode, &mut Visibility), With<VguiInGameInfoImage>>,
-        Query<
-            &mut Text,
-            (
-                With<VguiInGameInfoTitle>,
-                Without<VguiInGameInfoBody>,
-                Without<VguiInGameMenuTitle>,
-                Without<VguiInGameMenuMoney>,
-                Without<VguiInGameMenuButtonText>,
-            ),
-        >,
-        Query<
-            &mut Text,
-            (
-                With<VguiInGameInfoBody>,
-                Without<VguiInGameInfoTitle>,
-                Without<VguiInGameMenuTitle>,
-                Without<VguiInGameMenuMoney>,
-                Without<VguiInGameMenuButtonText>,
-            ),
-        >,
-    )>,
     mut reset_events: EventWriter<crate::entity::RoundResetEvent>,
 ) {
     if console.open {
@@ -598,10 +574,32 @@ pub fn update_ingame_menus_system(
             active_btns.pending_buy_item = Some(item);
         }
     }
+}
 
-    // Update right-hand `ItemInfo` / `ClassInfo` panel (`classes/<field>.res` + `gfx/vgui/*.tga`)
+/// Updates the right-hand `ItemInfo` / `ClassInfo` panel (`classes/<field>.res` + `gfx/vgui/*.tga`)
+/// in a separate system to avoid Bevy `B0001` query conflicts on `Visibility`, `Node`, and `Text`.
+#[allow(clippy::too_many_arguments)]
+pub fn update_ingame_info_panel_system(
+    loc: Res<VguiLocalization>,
+    cache: Res<VguiMenuResCache>,
+    buy_menu: Res<BuyMenuState>,
+    team_class: Res<VguiTeamClassState>,
+    active_btns: Res<VguiInGameActiveButtons>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut info_sets: ParamSet<(
+        Query<(&mut Visibility, &mut Node), With<VguiInGameInfoPanel>>,
+        Query<(&mut ImageNode, &mut Visibility), With<VguiInGameInfoImage>>,
+        Query<&mut Text, (With<VguiInGameInfoTitle>, Without<VguiInGameInfoBody>)>,
+        Query<&mut Text, (With<VguiInGameInfoBody>, Without<VguiInGameInfoTitle>)>,
+    )>,
+) {
+    let show_buy = buy_menu.is_open();
     let show_info = (show_buy && buy_menu.category != BuyMenuCategory::Main)
-        || *team_class == VguiTeamClassState::ClassMenu;
+        || (!show_buy && *team_class == VguiTeamClassState::ClassMenu);
+    let (sw, sh) = windows
+        .get_single()
+        .map_or((1024.0, 768.0), |w| (w.width(), w.height()));
+
     for (mut vis, mut node) in &mut info_sets.p0() {
         *vis = if show_info {
             Visibility::Inherited

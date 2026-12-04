@@ -96,6 +96,8 @@ impl Plugin for Vgui2Plugin {
                     game_menu::update_game_menu_system,
                     scoreboard::update_scoreboard_system,
                     ingame_menus::update_ingame_menus_system,
+                    ingame_menus::update_ingame_info_panel_system
+                        .after(ingame_menus::update_ingame_menus_system),
                     vgui_window_drag_and_resize_system,
                     vgui_close_button_system,
                     vgui_console_submit_button_system,
@@ -323,5 +325,21 @@ mod tests {
 
         let ak = res_layout::load_res_controls("classes/ak47.res", &sp);
         assert!(ak.iter().any(|c| c.control_name == "ImagePanel"));
+    }
+
+    #[test]
+    fn test_vgui2_plugin_schedules_without_b0001_conflicts() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<ButtonInput<KeyCode>>();
+        app.init_resource::<ButtonInput<MouseButton>>();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<crate::combat::BuyMenuState>();
+        app.init_resource::<crate::hud::text_channels::ConsoleOverlayState>();
+        app.init_resource::<crate::hud::text_channels::CsGameRulesState>();
+        app.add_event::<crate::entity::RoundResetEvent>();
+        app.add_plugins(Vgui2Plugin);
+        // Initializes every Startup/PostStartup/Update schedule and panics immediately on any B0001 query conflict
+        app.update();
     }
 }
