@@ -156,12 +156,6 @@ pub struct HudDeathNoticePool {
 pub struct HudDeathNoticeRow(pub usize);
 
 #[derive(Component)]
-pub struct HudScoreboardRoot;
-
-#[derive(Component)]
-pub struct HudScoreboardBody;
-
-#[derive(Component)]
 pub struct HudNvgOverlay;
 
 /// Triggered on `#Not_Enough_Money` (`CHudMoney::BlinkAcct` parity).
@@ -254,9 +248,9 @@ impl Plugin for HudPlugin {
                 update_hud_bartime_and_flash_system,
                 update_hud_pickup_history_system,
                 update_hud_death_notice_system,
-                update_hud_scoreboard_system,
                 update_hud_nightvision_system,
                 update_dynamic_crosshair_system,
+                hide_ingame_hud_on_esc_system,
             ),
         );
     }
@@ -2073,39 +2067,6 @@ fn setup_cs_hud(
             }
         });
 
-    // 15. Centered `Tab` Scoreboard VGUI2 Panel
-    commands
-        .spawn((
-            HudScoreboardRoot,
-            BackgroundColor(Color::srgba(0.07, 0.08, 0.09, 0.86)),
-            BorderColor(Color::srgba(0.45, 0.45, 0.45, 0.80)),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(25.0),
-                top: Val::Percent(20.0),
-                width: Val::Percent(50.0),
-                padding: UiRect::all(Val::Px(14.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
-                ..default()
-            },
-            GlobalZIndex(80),
-            Visibility::Hidden,
-        ))
-        .with_children(|sb| {
-            sb.spawn((
-                HudScoreboardBody,
-                Text::new(""),
-                TextFont {
-                    font: engine_font,
-                    font_size: 11.5,
-                    font_smoothing: bevy::text::FontSmoothing::None,
-                },
-                TextColor(Color::srgba(1.0, 0.72, 0.18, 0.96)),
-            ));
-        });
-
     // 6. Dynamic Crosshair Root & 4 Lines
     // Fullscreen centered flexbox ensures crosshair is always at the true screen center
     let crosshair_root = commands
@@ -3633,52 +3594,6 @@ fn update_hud_death_notice_system(
     }
 }
 
-fn update_hud_scoreboard_system(
-    keyboard: Res<ButtonInput<KeyCode>>,
-    rules_state: Res<text_channels::CsGameRulesState>,
-    player_query: Query<&PlayerController>,
-    mut root_q: Query<&mut Visibility, With<HudScoreboardRoot>>,
-    mut body_q: Query<&mut Text, With<HudScoreboardBody>>,
-) {
-    let show = keyboard.pressed(KeyCode::Tab);
-    for mut vis in &mut root_q {
-        let target = if show {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if *vis != target {
-            *vis = target;
-        }
-    }
-    if !show {
-        return;
-    }
-
-    let Ok(player) = player_query.get_single() else {
-        return;
-    };
-    let team_label = match player.team {
-        goldhub_game_cstrike::CsTeam::Terrorist => "Terrorists",
-        goldhub_game_cstrike::CsTeam::CounterTerrorist => "Counter-Terrorists",
-        _ => "Spectator",
-    };
-    let text = format!(
-        "Counter-Strike 1.6  |  CT {} : {} T\n\n\
-         Team: {team_label}\n\
-         Player: LocalPlayer   |   Money: ${}   |   HP: {:.0}   |   Ping: 0 ms",
-        rules_state.rules.ct_score,
-        rules_state.rules.t_score,
-        player.money,
-        player.health.max(0.0),
-    );
-    for mut body in &mut body_q {
-        if **body != text {
-            (**body).clone_from(&text);
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn update_hud_nightvision_system(
     mut commands: Commands,
@@ -3724,6 +3639,48 @@ fn update_hud_nightvision_system(
         };
         if *vis != target {
             *vis = target;
+        }
+    }
+}
+
+/// Hides the entire in-game HUD (radar, health, armor, ammo, timer, money, flashlight, crosshair)
+/// while the `Esc` `GameMenu` is open, matching CS 1.6 `BasePanel` behavior.
+#[allow(clippy::type_complexity)]
+fn hide_ingame_hud_on_esc_system(
+    menu_opt: Option<Res<crate::vgui2::VguiGameMenuState>>,
+    mut hud_q: Query<
+        &mut Node,
+        Or<(
+            Or<(
+                With<HudHealthCrossIcon>,
+                With<HudHealthDigit>,
+                With<HudArmorSuitEmpty>,
+                With<HudArmorSuitFull>,
+                With<HudArmorDigit>,
+                With<HudAmmoRoot>,
+                With<HudFlashlightRoot>,
+                With<HudMoneyRoot>,
+                With<HudMoneyDeltaRoot>,
+            )>,
+            Or<(
+                With<HudTimerStopwatch>,
+                With<HudTimerDigit>,
+                With<HudTimerColonDot>,
+                With<radar::HudRadarRoot>,
+                With<CrosshairRoot>,
+                With<HudPickupHistoryRoot>,
+                With<HudWeaponMenuRoot>,
+                With<HudBarTimeRoot>,
+                With<text_channels::HudTutorRoot>,
+            )>,
+        )>,
+    >,
+) {
+    let hide = menu_opt.as_ref().is_some_and(|m| m.open);
+    let target = if hide { Display::None } else { Display::Flex };
+    for mut node in &mut hud_q {
+        if node.display != target {
+            node.display = target;
         }
     }
 }

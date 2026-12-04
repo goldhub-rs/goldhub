@@ -2707,6 +2707,10 @@ pub fn update_doors_system(
 pub fn interact_door_system(
     mut commands: Commands,
     keyboard: Res<ButtonInput<KeyCode>>,
+    console_opt: Option<Res<crate::hud::text_channels::ConsoleOverlayState>>,
+    menu_opt: Option<Res<crate::vgui2::VguiGameMenuState>>,
+    buy_opt: Option<Res<crate::combat::BuyMenuState>>,
+    team_opt: Option<Res<crate::vgui2::VguiTeamClassState>>,
     camera_query: Query<&GlobalTransform, (With<Camera3d>, With<crate::player::PlayerController>)>,
     mut door_query: Query<&mut DoorEntity>,
     mut button_query: Query<&mut ButtonEntity>,
@@ -2717,7 +2721,13 @@ pub fn interact_door_system(
 ) {
     const USE_REACH: f32 = 80.0;
 
-    if !keyboard.just_pressed(KeyCode::KeyE) {
+    let ui_open = console_opt.as_ref().is_some_and(|c| c.open)
+        || menu_opt.as_ref().is_some_and(|m| m.open)
+        || buy_opt.as_ref().is_some_and(|b| b.is_open())
+        || team_opt
+            .as_ref()
+            .is_some_and(|t| **t != crate::vgui2::VguiTeamClassState::Closed);
+    if ui_open || !keyboard.just_pressed(KeyCode::KeyE) {
         return;
     }
 

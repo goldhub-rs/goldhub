@@ -648,6 +648,9 @@ pub struct ZoneQueries<'w, 's> {
     pub escape_zones: Query<'w, 's, &'static crate::entity::EscapeZoneEntity>,
     pub bomb_params: Option<Res<'w, crate::entity::BombMapParams>>,
     pub console: Option<Res<'w, crate::hud::text_channels::ConsoleOverlayState>>,
+    pub game_menu: Option<Res<'w, crate::vgui2::VguiGameMenuState>>,
+    pub team_menu: Option<Res<'w, crate::vgui2::VguiTeamClassState>>,
+    pub buy_menu: Option<Res<'w, crate::combat::buy::BuyMenuState>>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -765,7 +768,13 @@ pub fn player_movement_system(
             })
         };
 
-        let console_open = zones.console.as_ref().is_some_and(|c| c.open);
+        let console_open = zones.console.as_ref().is_some_and(|c| c.open)
+            || zones.game_menu.as_ref().is_some_and(|m| m.open)
+            || zones
+                .team_menu
+                .as_ref()
+                .is_some_and(|t| **t != crate::vgui2::VguiTeamClassState::Closed)
+            || zones.buy_menu.as_ref().is_some_and(|b| b.is_open());
         let is_dead = player.health <= 0.0;
 
         // 1. Mouse Look: Pitch and Yaw (with zoom_sensitivity_ratio proportional scaling)
@@ -1008,7 +1017,7 @@ fn controller_toggle_system(
         tracing::info!(team = ?player.team, has_defuser = player.has_defuser, "Switched player team (F6)");
     }
 
-    if keyboard.just_pressed(KeyCode::KeyM) || keyboard.just_pressed(KeyCode::F3) {
+    if keyboard.just_pressed(KeyCode::F3) {
         let Ok((transform, mut player, mut spec)) = query.get_single_mut() else {
             return;
         };
