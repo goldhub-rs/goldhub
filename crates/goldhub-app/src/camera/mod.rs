@@ -112,11 +112,14 @@ fn spectator_camera_movement(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cursor_grab_system(
     mouse_button: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mode: Res<CameraControlMode>,
     menu_opt: Option<Res<crate::vgui2::VguiGameMenuState>>,
+    team_opt: Option<Res<crate::vgui2::VguiTeamClassState>>,
+    buy_opt: Option<Res<crate::combat::buy::BuyMenuState>>,
     console_opt: Option<Res<crate::hud::text_channels::ConsoleOverlayState>>,
     mut window_query: Query<&mut Window, With<PrimaryWindow>>,
     mut camera_query: Query<&mut SpectatorCamera>,
@@ -125,8 +128,12 @@ fn cursor_grab_system(
         return;
     };
 
-    let ui_open =
-        menu_opt.as_ref().is_some_and(|m| m.open) || console_opt.as_ref().is_some_and(|c| c.open);
+    let ui_open = menu_opt.as_ref().is_some_and(|m| m.open)
+        || team_opt
+            .as_ref()
+            .is_some_and(|t| **t != crate::vgui2::VguiTeamClassState::Closed)
+        || buy_opt.as_ref().is_some_and(|b| b.is_open())
+        || console_opt.as_ref().is_some_and(|c| c.open);
 
     if ui_open || keyboard.just_pressed(KeyCode::Escape) {
         window.cursor_options.grab_mode = CursorGrabMode::None;

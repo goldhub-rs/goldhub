@@ -156,12 +156,6 @@ pub struct HudDeathNoticePool {
 pub struct HudDeathNoticeRow(pub usize);
 
 #[derive(Component)]
-pub struct HudScoreboardRoot;
-
-#[derive(Component)]
-pub struct HudScoreboardBody;
-
-#[derive(Component)]
 pub struct HudNvgOverlay;
 
 /// Triggered on `#Not_Enough_Money` (`CHudMoney::BlinkAcct` parity).
@@ -254,7 +248,6 @@ impl Plugin for HudPlugin {
                 update_hud_bartime_and_flash_system,
                 update_hud_pickup_history_system,
                 update_hud_death_notice_system,
-                update_hud_scoreboard_system,
                 update_hud_nightvision_system,
                 update_dynamic_crosshair_system,
             ),
@@ -2073,39 +2066,6 @@ fn setup_cs_hud(
             }
         });
 
-    // 15. Centered `Tab` Scoreboard VGUI2 Panel
-    commands
-        .spawn((
-            HudScoreboardRoot,
-            BackgroundColor(Color::srgba_u8(14, 16, 18, 210)),
-            BorderColor(Color::srgba_u8(136, 145, 128, 200)),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(18.0),
-                top: Val::Percent(14.0),
-                width: Val::Percent(64.0),
-                padding: UiRect::all(Val::Px(12.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
-                ..default()
-            },
-            GlobalZIndex(80),
-            Visibility::Hidden,
-        ))
-        .with_children(|sb| {
-            sb.spawn((
-                HudScoreboardBody,
-                Text::new(""),
-                TextFont {
-                    font: engine_font,
-                    font_size: 11.5,
-                    font_smoothing: bevy::text::FontSmoothing::None,
-                },
-                TextColor(Color::srgba_u8(196, 181, 80, 255)),
-            ));
-        });
-
     // 6. Dynamic Crosshair Root & 4 Lines
     // Fullscreen centered flexbox ensures crosshair is always at the true screen center
     let crosshair_root = commands
@@ -3629,61 +3589,6 @@ fn update_hud_death_notice_system(
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
-        }
-    }
-}
-
-fn update_hud_scoreboard_system(
-    keyboard: Res<ButtonInput<KeyCode>>,
-    rules_state: Res<text_channels::CsGameRulesState>,
-    player_query: Query<&PlayerController>,
-    mut root_q: Query<&mut Visibility, With<HudScoreboardRoot>>,
-    mut body_q: Query<&mut Text, With<HudScoreboardBody>>,
-) {
-    let show = keyboard.pressed(KeyCode::Tab);
-    for mut vis in &mut root_q {
-        let target = if show {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if *vis != target {
-            *vis = target;
-        }
-    }
-    if !show {
-        return;
-    }
-
-    let Ok(player) = player_query.get_single() else {
-        return;
-    };
-    let team_label = match player.team {
-        goldhub_game_cstrike::CsTeam::Terrorist => "Terrorists",
-        goldhub_game_cstrike::CsTeam::CounterTerrorist => "Counter-Terrorists",
-        _ => "Spectator",
-    };
-    let text = format!(
-        "Counter-Strike 1.6  |  CT {} : {} T\n\
-         --------------------------------------------------------------\n\
-         {:<24} {:>8} {:>8} {:>10}\n\
-         --------------------------------------------------------------\n\
-         [{team_label}]\n\
-         {:<24} {:>8} {:>8} {:>10}",
-        rules_state.rules.ct_score,
-        rules_state.rules.t_score,
-        "Player",
-        "Score",
-        "Deaths",
-        "Latency",
-        "LocalPlayer",
-        0,
-        0,
-        "0 ms",
-    );
-    for mut body in &mut body_q {
-        if **body != text {
-            (**body).clone_from(&text);
         }
     }
 }
