@@ -107,6 +107,7 @@ pub fn spawn_scoreboard_system(
                 row_gap: Val::Px(4.0),
                 ..default()
             },
+            BorderRadius::all(Val::Px(12.0)),
             BackgroundColor(bg_col),
             BorderColor(border_col),
             GlobalZIndex(80),

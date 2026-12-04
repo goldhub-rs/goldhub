@@ -347,8 +347,9 @@ impl VguiLocalization {
             {
                 for child in children {
                     if let Some(val) = child.as_str() {
-                        self.tokens
-                            .insert(child.key.to_ascii_lowercase(), val.to_string());
+                        // Strip VGUI2 `&` hotkey mnemonic markers (`&1 Terrorists` -> `1 Terrorists`)
+                        let cleaned = val.replace("&&", "\0").replace('&', "").replace('\0', "&");
+                        self.tokens.insert(child.key.to_ascii_lowercase(), cleaned);
                     }
                 }
             }

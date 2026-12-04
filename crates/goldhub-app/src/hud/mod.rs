@@ -250,6 +250,7 @@ impl Plugin for HudPlugin {
                 update_hud_death_notice_system,
                 update_hud_nightvision_system,
                 update_dynamic_crosshair_system,
+                hide_ingame_hud_on_esc_system,
             ),
         );
     }
@@ -3638,6 +3639,48 @@ fn update_hud_nightvision_system(
         };
         if *vis != target {
             *vis = target;
+        }
+    }
+}
+
+/// Hides the entire in-game HUD (radar, health, armor, ammo, timer, money, flashlight, crosshair)
+/// while the `Esc` `GameMenu` is open, matching CS 1.6 `BasePanel` behavior.
+#[allow(clippy::type_complexity)]
+fn hide_ingame_hud_on_esc_system(
+    menu_opt: Option<Res<crate::vgui2::VguiGameMenuState>>,
+    mut hud_q: Query<
+        &mut Node,
+        Or<(
+            Or<(
+                With<HudHealthCrossIcon>,
+                With<HudHealthDigit>,
+                With<HudArmorSuitEmpty>,
+                With<HudArmorSuitFull>,
+                With<HudArmorDigit>,
+                With<HudAmmoRoot>,
+                With<HudFlashlightRoot>,
+                With<HudMoneyRoot>,
+                With<HudMoneyDeltaRoot>,
+            )>,
+            Or<(
+                With<HudTimerStopwatch>,
+                With<HudTimerDigit>,
+                With<HudTimerColonDot>,
+                With<radar::HudRadarRoot>,
+                With<CrosshairRoot>,
+                With<HudPickupHistoryRoot>,
+                With<HudWeaponMenuRoot>,
+                With<HudBarTimeRoot>,
+                With<text_channels::HudTutorRoot>,
+            )>,
+        )>,
+    >,
+) {
+    let hide = menu_opt.as_ref().is_some_and(|m| m.open);
+    let target = if hide { Display::None } else { Display::Flex };
+    for mut node in &mut hud_q {
+        if node.display != target {
+            node.display = target;
         }
     }
 }

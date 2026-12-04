@@ -153,18 +153,21 @@ pub fn spawn_ingame_menus_system(
         .as_ref()
         .map_or_else(Handle::default, |f| f.ui_font.clone());
 
-    // 640x480 proportional root matching BuyMenu.res / Teammenu.res / Classmenu_*.res
+    // Centered rounded VGUI2 window (`left/right/top/bottom: 32px`, `BorderRadius(12px)`)
     let root = commands
         .spawn((
             VguiInGameMenuRoot,
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
+                left: Val::Px(32.0),
+                right: Val::Px(32.0),
+                top: Val::Px(32.0),
+                bottom: Val::Px(32.0),
+                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
+            BorderRadius::all(Val::Px(12.0)),
+            BorderColor(border_col),
             BackgroundColor(window_bg),
             GlobalZIndex(85),
             Visibility::Hidden,
