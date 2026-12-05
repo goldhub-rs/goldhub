@@ -16,13 +16,13 @@ const MAX_SCOREBOARD_ROWS: usize = 8;
 pub struct VguiScoreBoardRoot;
 
 #[derive(Component)]
-pub struct VguiScoreBoardHeaderName;
-
-#[derive(Component)]
 pub struct VguiScoreBoardSectionBox(pub usize);
 
 #[derive(Component)]
 pub struct VguiScoreBoardSectionHeader(pub usize); // 0 = T, 1 = CT, 2 = Spec
+
+#[derive(Component)]
+pub struct VguiScoreBoardSectionScore(pub usize);
 
 #[derive(Component)]
 pub struct VguiScoreBoardRow(pub usize);
@@ -115,20 +115,22 @@ pub fn spawn_scoreboard_system(
         ))
         .id();
 
-    // Section 0: Column headers (ClientScoreBoardDialog::AddHeader)
+    // Section 0: Server name (`Counter-Strike` default for local game) + Column headers
     let hdr_row = commands
-        .spawn(Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(22.0),
-            align_items: AlignItems::Center,
-            padding: UiRect::horizontal(Val::Px(8.0)),
-            border: UiRect::bottom(Val::Px(1.0)),
-            ..default()
-        })
-        .insert(BorderColor(divider_col))
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(22.0),
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(Val::Px(8.0)),
+                border: UiRect::bottom(Val::Px(1.0)),
+                ..default()
+            },
+            BorderColor(divider_col),
+        ))
         .with_children(|r| {
             let cols = [
-                ("", 54.0, JustifyText::Left),
+                ("Counter-Strike", 54.0, JustifyText::Left),
                 ("", 10.0, JustifyText::Left),
                 (loc.resolve("#PlayerScore"), 12.0, JustifyText::Right),
                 (loc.resolve("#PlayerDeath"), 12.0, JustifyText::Right),
@@ -155,13 +157,19 @@ pub fn spawn_scoreboard_system(
     commands.entity(root).add_child(hdr_row);
 
     // Sections 1 (Terrorists), 2 (Counter-Terrorists), 3 (Spectators)
+    // Section divider lines match each team's own color (`t_col`, `ct_col`, `header_col`)
     let sections = [
-        (0usize, loc.resolve("#Cstrike_ScoreBoard_Ter"), t_col),
-        (1usize, loc.resolve("#Cstrike_ScoreBoard_CT"), ct_col),
-        (2usize, loc.resolve("#Spectators"), spec_col),
+        (0usize, loc.resolve("#Cstrike_ScoreBoard_Ter"), t_col, t_col),
+        (
+            1usize,
+            loc.resolve("#Cstrike_ScoreBoard_CT"),
+            ct_col,
+            ct_col,
+        ),
+        (2usize, loc.resolve("#Spectators"), spec_col, header_col),
     ];
     let mut row_idx = 0usize;
-    for (sec_id, sec_title, sec_col) in sections {
+    for (sec_id, sec_title, sec_col, sec_border) in sections {
         let sec_hdr = commands
             .spawn((
                 VguiScoreBoardSectionBox(sec_id),
@@ -174,7 +182,7 @@ pub fn spawn_scoreboard_system(
                     border: UiRect::bottom(Val::Px(1.0)),
                     ..default()
                 },
-                BorderColor(divider_col),
+                BorderColor(sec_border),
             ))
             .with_children(|s| {
                 s.spawn((
@@ -185,13 +193,50 @@ pub fn spawn_scoreboard_system(
                         font_size,
                         font_smoothing: bevy::text::FontSmoothing::None,
                     },
+                    TextColor(if sec_id == 2 { header_col } else { sec_col }),
+                    Node {
+                        width: Val::Percent(64.0),
+                        ..default()
+                    },
+                ));
+                s.spawn((
+                    VguiScoreBoardSectionScore(sec_id),
+                    Text::new("0"),
+                    TextFont {
+                        font: font.clone(),
+                        font_size,
+                        font_smoothing: bevy::text::FontSmoothing::None,
+                    },
                     TextColor(sec_col),
+                    TextLayout::new_with_justify(JustifyText::Right),
+                    Node {
+                        width: Val::Percent(12.0),
+                        ..default()
+                    },
+                ));
+                // Deaths column spacer
+                s.spawn(Node {
+                    width: Val::Percent(12.0),
+                    ..default()
+                });
+                s.spawn((
+                    Text::new(if sec_id == 2 { "" } else { "0" }),
+                    TextFont {
+                        font: font.clone(),
+                        font_size,
+                        font_smoothing: bevy::text::FontSmoothing::None,
+                    },
+                    TextColor(sec_col),
+                    TextLayout::new_with_justify(JustifyText::Right),
+                    Node {
+                        width: Val::Percent(12.0),
+                        ..default()
+                    },
                 ));
             })
             .id();
         commands.entity(root).add_child(sec_hdr);
 
-        // Reserve player rows under each section (first slot holds LocalPlayer when in that team)
         let slots = if sec_id < 2 { 2 } else { 1 };
         for _ in 0..slots {
             if row_idx >= MAX_SCOREBOARD_ROWS {
@@ -267,7 +312,20 @@ pub fn update_scoreboard_system(
         (&VguiScoreBoardSectionBox, &mut Node),
         (Without<VguiScoreBoardRoot>, Without<VguiScoreBoardRow>),
     >,
-    mut sec_q: Query<(&VguiScoreBoardSectionHeader, &mut Text)>,
+    mut sec_q: Query<
+        (&VguiScoreBoardSectionHeader, &mut Text),
+        (
+            Without<VguiScoreBoardSectionScore>,
+            Without<VguiScoreBoardCell>,
+        ),
+    >,
+    mut sec_score_q: Query<
+        (&VguiScoreBoardSectionScore, &mut Text),
+        (
+            Without<VguiScoreBoardSectionHeader>,
+            Without<VguiScoreBoardCell>,
+        ),
+    >,
     mut row_q: Query<
         (&VguiScoreBoardRow, &mut Visibility, &mut Node),
         (
@@ -277,7 +335,10 @@ pub fn update_scoreboard_system(
     >,
     mut cell_q: Query<
         (&VguiScoreBoardCell, &mut Text, &mut TextColor),
-        Without<VguiScoreBoardSectionHeader>,
+        (
+            Without<VguiScoreBoardSectionHeader>,
+            Without<VguiScoreBoardSectionScore>,
+        ),
     >,
 ) {
     let show = keyboard.pressed(KeyCode::Tab);
@@ -318,22 +379,35 @@ pub fn update_scoreboard_system(
     for (sec, mut txt) in &mut sec_q {
         let count = usize::from(sec.0 == active_sec);
         let label = match sec.0 {
-            0 => format!(
-                "{}    -   {} player(s)   |   Score: {}",
-                loc.resolve("#Cstrike_ScoreBoard_Ter"),
-                count,
-                rules_state.rules.t_score
-            ),
-            1 => format!(
-                "{}    -   {} player(s)   |   Score: {}",
-                loc.resolve("#Cstrike_ScoreBoard_CT"),
-                count,
-                rules_state.rules.ct_score
-            ),
-            _ => format!("{} ({})", loc.resolve("#Spectators"), count),
+            0 | 1 => {
+                let team_name = if sec.0 == 0 {
+                    loc.resolve("#Cstrike_ScoreBoard_Ter")
+                } else {
+                    loc.resolve("#Cstrike_ScoreBoard_CT")
+                };
+                let tmpl = if count == 1 {
+                    loc.resolve("#Cstrike_ScoreBoard_Player")
+                } else {
+                    loc.resolve("#Cstrike_ScoreBoard_Players")
+                };
+                tmpl.replace("%s1", team_name)
+                    .replace("%s2", &count.to_string())
+            }
+            _ => loc.resolve("#Spectators").to_string(),
         };
         if **txt != label {
             (**txt) = label;
+        }
+    }
+
+    for (sec_score, mut txt) in &mut sec_score_q {
+        let score_str = match sec_score.0 {
+            0 => rules_state.rules.t_score.to_string(),
+            1 => rules_state.rules.ct_score.to_string(),
+            _ => String::new(),
+        };
+        if **txt != score_str {
+            (**txt) = score_str;
         }
     }
 
@@ -345,7 +419,6 @@ pub fn update_scoreboard_system(
         };
     }
 
-    // Row 0 = first row of Terrorists, Row 2 = first row of CT, Row 4 = first row of Spectators
     let active_row = match active_sec {
         0 => 0usize,
         1 => 2usize,

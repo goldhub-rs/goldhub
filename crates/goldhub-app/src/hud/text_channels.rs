@@ -5,8 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use goldhub_formats::codecs::AssetDecoder;
 use goldhub_formats::codecs::legacy::{QFontData, TYP_QFONT, Wad3Decoder};
 use goldhub_game_cstrike::{
@@ -347,6 +345,7 @@ pub struct ConsoleOverlayState {
     pub history: Vec<String>,
     pub history_cursor: Option<usize>,
     pub submit_requested: bool,
+    pub scroll_offset: usize,
 }
 
 impl Default for ConsoleOverlayState {
@@ -361,6 +360,7 @@ impl Default for ConsoleOverlayState {
             history: Vec::new(),
             history_cursor: None,
             submit_requested: false,
+            scroll_offset: 0,
         }
     }
 }
@@ -507,6 +507,12 @@ pub struct HudConsoleInputText;
 
 #[derive(Component)]
 pub struct HudConsoleCompletionText;
+
+#[derive(Component)]
+pub struct HudConsoleTitleText;
+
+#[derive(Component)]
+pub struct HudConsoleScrollThumb;
 
 #[derive(Component)]
 pub struct HudBuyMenuRoot;
@@ -930,12 +936,12 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font_res: &HudFontResou
             }
         });
 
-    // 2. `HUD_PRINTNOTIFY` top-left (8, 2) developer notify lines (`QFONT` bitmap for ASCII, EngineFont fallback)
+    // 2. `HUD_PRINTNOTIFY` top-left right of the radar (`EngineFont` regular text, `Con_DrawNotify`)
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(2.0),
-            left: Val::Px(8.0),
+            top: Val::Px(8.0),
+            left: Val::Px(144.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(2.0),
             ..default()
@@ -1162,15 +1168,34 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
             },
         ))
         .with_children(|bar| {
-            bar.spawn((
-                Text::new("Console"),
-                TextFont {
-                    font: font.clone(),
-                    font_size: 13.0,
-                    font_smoothing: bevy::text::FontSmoothing::None,
-                },
-                TextColor(title_col),
-            ));
+            bar.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(6.0),
+                ..default()
+            })
+            .with_children(|left| {
+                left.spawn((
+                    crate::vgui2::VguiSteamIconSlot,
+                    ImageNode::default(),
+                    Node {
+                        width: Val::Px(16.0),
+                        height: Val::Px(16.0),
+                        ..default()
+                    },
+                    Visibility::Hidden,
+                ));
+                left.spawn((
+                    HudConsoleTitleText,
+                    Text::new("Консоль"),
+                    TextFont {
+                        font: font.clone(),
+                        font_size: 13.0,
+                        font_smoothing: bevy::text::FontSmoothing::None,
+                    },
+                    TextColor(title_col),
+                ));
+            });
             bar.spawn((
                 crate::vgui2::VguiCloseButton {
                     window: root,
@@ -1262,6 +1287,29 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                         ..default()
                     },
                 ));
+                sb.spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    position_type: PositionType::Relative,
+                    overflow: Overflow::clip(),
+                    ..default()
+                })
+                .with_children(|track| {
+                    track.spawn((
+                        HudConsoleScrollThumb,
+                        BackgroundColor(frame_bg),
+                        BorderColor(border_bright),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            top: Val::Percent(0.0),
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            border: UiRect::all(Val::Px(1.0)),
+                            ..default()
+                        },
+                    ));
+                });
                 sb.spawn((
                     BackgroundColor(frame_bg),
                     BorderColor(border_bright),
@@ -1415,11 +1463,9 @@ pub fn process_hud_print_events_system(
     loc: Res<CsLocalizationResource>,
     mut feed: ResMut<HudFeedState>,
     mut console: ResMut<ConsoleOverlayState>,
-    dev_mode: Option<Res<DeveloperMode>>,
     windows: Query<&Window>,
     mut player_query: Query<&mut PlayerController>,
     mut images: ResMut<Assets<Image>>,
-    font_res: Res<HudFontResources>,
     mut talk_q: Query<(&HudTalkLine, &mut TextFont, &mut Visibility)>,
     mut talk_shadow_q: Query<
         (
@@ -1453,7 +1499,7 @@ pub fn process_hud_print_events_system(
     >,
 ) {
     let dt = time.delta_secs();
-    let (win_w, win_h) = windows
+    let (_, win_h) = windows
         .get_single()
         .map_or((1024.0, 768.0), |w| (w.width(), w.height()));
     let talk_size = HudFontResources::engine_em_size_for_height(win_h);
@@ -1559,14 +1605,11 @@ pub fn process_hud_print_events_system(
         }
     }
 
-    // GoldSrc console.c:2218: Con_DrawNotify only displays when console drawer is closed & developer > 0
-    let show_notify = !console.open && dev_mode.as_ref().is_some_and(|d| d.0);
+    // GoldSrc `Con_DrawNotify` displays `HUD_PRINTNOTIFY` whenever the console drawer is closed.
+    let show_notify = !console.open;
 
     for (slot, mut txt, mut vis) in &mut notify_text_q {
-        if show_notify
-            && let Some((msg, _)) = feed.notify.get(slot.0)
-            && !msg.is_ascii()
-        {
+        if show_notify && let Some((msg, _)) = feed.notify.get(slot.0) {
             (**txt).clone_from(msg);
             *vis = Visibility::Inherited;
         } else {
@@ -1575,61 +1618,15 @@ pub fn process_hud_print_events_system(
     }
 
     for (mut slot, mut img_node, mut ui_node, mut vis) in &mut notify_bmp_q {
-        let current_msg = if show_notify {
-            feed.notify.get(slot.slot).map(|(msg, _)| msg.as_str())
-        } else {
-            None
-        };
-        if current_msg.is_none() || !current_msg.is_some_and(str::is_ascii) {
-            if slot.last_text.is_some() {
-                if img_node.image != Handle::default() {
-                    images.remove(&img_node.image);
-                    img_node.image = Handle::default();
-                }
-                slot.last_text = None;
+        if slot.last_text.is_some() {
+            if img_node.image != Handle::default() {
+                images.remove(&img_node.image);
+                img_node.image = Handle::default();
             }
-            ui_node.display = Display::None;
-            *vis = Visibility::Hidden;
-            continue;
-        }
-
-        let msg = current_msg.unwrap();
-        if slot.last_text.as_deref() == Some(msg) {
-            ui_node.display = Display::Flex;
-            *vis = Visibility::Inherited;
-            continue;
-        }
-
-        if img_node.image != Handle::default() {
-            images.remove(&img_node.image);
-        }
-
-        if let Some((rgba, w, h)) =
-            font_res.render_qfont_ascii_rgba_for_width(msg, [240, 180, 24], win_w)
-        {
-            let img = Image::new(
-                Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                TextureDimension::D2,
-                rgba,
-                TextureFormat::Rgba8UnormSrgb,
-                RenderAssetUsages::default(),
-            );
-            img_node.image = images.add(img);
-            ui_node.display = Display::Flex;
-            ui_node.width = Val::Px(w as f32);
-            ui_node.height = Val::Px(h as f32);
-            *vis = Visibility::Inherited;
-            slot.last_text = Some(msg.to_string());
-        } else {
-            img_node.image = Handle::default();
-            ui_node.display = Display::None;
-            *vis = Visibility::Hidden;
             slot.last_text = None;
         }
+        ui_node.display = Display::None;
+        *vis = Visibility::Hidden;
     }
 }
 
@@ -1774,9 +1771,46 @@ fn push_console_line(console: &mut ConsoleOverlayState, line: &str) {
         }
         console.lines.push_back(sub.to_string());
     }
+    console.scroll_offset = 0;
 }
 
 /// Handles `~` (`Backquote`) console toggle & commands, plus `F8` `developer 1` HUD telemetry.
+/// Updates console buffer mouse-wheel scrolling and proportional scrollbar thumb geometry.
+pub fn update_console_scroll_system(
+    mut wheel_events: EventReader<bevy::input::mouse::MouseWheel>,
+    mut console: ResMut<ConsoleOverlayState>,
+    mut thumb_q: Query<&mut Node, With<HudConsoleScrollThumb>>,
+) {
+    if !console.open {
+        wheel_events.clear();
+        return;
+    }
+    let total = console.lines.len();
+    let max_scroll = total.saturating_sub(18);
+    for ev in wheel_events.read() {
+        if ev.y > 0.0 {
+            console.scroll_offset = (console.scroll_offset + 3).min(max_scroll);
+        } else if ev.y < 0.0 {
+            console.scroll_offset = console.scroll_offset.saturating_sub(3);
+        }
+    }
+    console.scroll_offset = console.scroll_offset.min(max_scroll);
+    let thumb_pct = if total <= 18 {
+        100.0
+    } else {
+        (18.0_f32 / total as f32 * 100.0).clamp(12.0, 100.0)
+    };
+    let top_pct = if max_scroll == 0 {
+        0.0
+    } else {
+        ((max_scroll - console.scroll_offset) as f32 / max_scroll as f32) * (100.0 - thumb_pct)
+    };
+    for mut node in &mut thumb_q {
+        node.height = Val::Percent(thumb_pct);
+        node.top = Val::Percent(top_pct);
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     clippy::type_complexity,
@@ -1965,11 +1999,16 @@ pub fn update_console_and_dev_hud_system(
     }
 
     if console.open {
-        let start = console.lines.len().saturating_sub(18);
+        let total = console.lines.len();
+        let max_scroll = total.saturating_sub(18);
+        let scroll_offset = console.scroll_offset.min(max_scroll);
+        let end = total.saturating_sub(scroll_offset);
+        let start = end.saturating_sub(18);
         let joined: String = console
             .lines
             .iter()
             .skip(start)
+            .take(end.saturating_sub(start))
             .cloned()
             .collect::<Vec<_>>()
             .join("\n");
@@ -2011,32 +2050,8 @@ pub fn update_console_and_dev_hud_system(
         }
     }
 
-    for (mut txt, mut vis) in &mut dev_q {
-        if dev_mode.0 {
-            if let Ok((player, _, weapon)) = player_query.get_single() {
-                let ori = player.sim.current.origin;
-                let w_name = weapon.map_or("Knife", |w| crate::combat::get_weapon_def(w.id).name);
-                let formatted = format!(
-                    "dev 1 | {:?} {:?} t:{:.1} | T:{} CT:{} | {} (${}) | ({:.0},{:.0},{:.0})",
-                    rules_state.rules.map_flags.primary_kind(),
-                    rules_state.rules.state,
-                    rules_state.rules.round_timer.max(0.0),
-                    rules_state.rules.t_score,
-                    rules_state.rules.ct_score,
-                    w_name,
-                    player.money,
-                    ori[0],
-                    ori[1],
-                    ori[2],
-                );
-                if **txt != formatted {
-                    **txt = formatted;
-                }
-            }
-            if *vis != Visibility::Inherited {
-                *vis = Visibility::Inherited;
-            }
-        } else if *vis != Visibility::Hidden {
+    for (_txt, mut vis) in &mut dev_q {
+        if *vis != Visibility::Hidden {
             *vis = Visibility::Hidden;
         }
     }

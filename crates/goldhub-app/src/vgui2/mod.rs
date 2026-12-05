@@ -23,6 +23,7 @@ pub use vdf::VguiLocalization;
 /// Cached UI TGA icons loaded from `platform/resource/` or `cstrike/resource/`.
 #[derive(Resource, Debug, Default, Clone)]
 pub struct VguiIcons {
+    pub steam_icon: Option<Handle<Image>>,
     pub close_icon: Option<Handle<Image>>,
     pub resizer_icon: Option<Handle<Image>>,
 }
@@ -67,6 +68,9 @@ pub struct VguiConsoleSubmitButton;
 pub struct VguiCloseIconSlot;
 
 #[derive(Component)]
+pub struct VguiSteamIconSlot;
+
+#[derive(Component)]
 pub struct VguiResizerIconSlot;
 
 pub struct Vgui2Plugin;
@@ -109,15 +113,39 @@ impl Plugin for Vgui2Plugin {
 
 fn bind_vgui_console_tga_icons_system(
     icons: Res<VguiIcons>,
+    loc: Res<VguiLocalization>,
+    mut steam_q: Query<
+        (&mut ImageNode, &mut Visibility),
+        (
+            With<VguiSteamIconSlot>,
+            Without<VguiCloseIconSlot>,
+            Without<VguiResizerIconSlot>,
+        ),
+    >,
     mut close_q: Query<
         (&mut ImageNode, &mut Visibility),
-        (With<VguiCloseIconSlot>, Without<VguiResizerIconSlot>),
+        (
+            With<VguiCloseIconSlot>,
+            Without<VguiSteamIconSlot>,
+            Without<VguiResizerIconSlot>,
+        ),
     >,
     mut resizer_q: Query<
         (&mut ImageNode, &mut Visibility),
-        (With<VguiResizerIconSlot>, Without<VguiCloseIconSlot>),
+        (
+            With<VguiResizerIconSlot>,
+            Without<VguiSteamIconSlot>,
+            Without<VguiCloseIconSlot>,
+        ),
     >,
+    mut title_q: Query<&mut Text, With<crate::hud::text_channels::HudConsoleTitleText>>,
 ) {
+    if let Some(ref handle) = icons.steam_icon {
+        for (mut img, mut vis) in &mut steam_q {
+            img.image = handle.clone();
+            *vis = Visibility::Inherited;
+        }
+    }
     if let Some(ref handle) = icons.close_icon {
         for (mut img, mut vis) in &mut close_q {
             img.image = handle.clone();
@@ -128,6 +156,12 @@ fn bind_vgui_console_tga_icons_system(
         for (mut img, mut vis) in &mut resizer_q {
             img.image = handle.clone();
             *vis = Visibility::Inherited;
+        }
+    }
+    let console_title = loc.resolve("#GameUI_Console");
+    for mut txt in &mut title_q {
+        if **txt != console_title {
+            (**txt) = console_title.to_string();
         }
     }
 }
@@ -145,6 +179,7 @@ fn load_vgui2_resources_system(
     *schemes = VguiSchemes::load(sp);
     *loc = VguiLocalization::load(sp, "russian");
     *icons = VguiIcons {
+        steam_icon: vdf::load_vgui_tga("resource/icon_steam.tga", sp, &mut images),
         close_icon: vdf::load_vgui_tga("resource/icon_close.tga", sp, &mut images),
         resizer_icon: vdf::load_vgui_tga("resource/icon_resizer.tga", sp, &mut images),
     };

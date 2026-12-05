@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 
 use super::res_layout::{GameMenuItemSpec, load_background_layout, load_game_menu_res};
-use super::scheme::{VguiSchemes, scale_x, scale_y};
+use super::scheme::{VguiSchemes, scale_x};
 use super::vdf::{VguiLocalization, load_vgui_tga};
 use crate::audio::{GameSearchPaths, GoldSrcAudioBank};
 use crate::hud::text_channels::{ConsoleOverlayState, HudFontResources};
@@ -49,7 +49,7 @@ pub fn spawn_game_menu_system(
 
     let ui_font = fonts_opt
         .as_ref()
-        .map_or_else(Handle::default, |f| f.engine_font.clone());
+        .map_or_else(Handle::default, |f| f.ui_font.clone());
     let tracker = &schemes.tracker;
     let text_color = tracker.color(
         "InGameDesktop/MenuColor",
@@ -59,11 +59,7 @@ pub fn spawn_game_menu_system(
         .string("InGameDesktop/MenuItemHeight")
         .and_then(|s| s.parse::<f32>().ok())
         .unwrap_or(28.0);
-    let menu_inset = tracker
-        .string("InGameDesktop/GameMenuInset")
-        .and_then(|s| s.parse::<f32>().ok())
-        .unwrap_or(32.0);
-    let menu_tall = tracker.font_tall("MenuLarge", 768, 18.0);
+    let menu_tall = 16.0;
 
     // Optional BackgroundLayout.txt tiles (hidden in-level, matching BasePanel.cpp:414-417)
     if let Some(sp) = search_paths.as_deref() {
@@ -91,14 +87,14 @@ pub fn spawn_game_menu_system(
         ))
         .id();
 
-    // GameMenu container (`BasePanel.cpp:808,821,857-859`: x = scale(15), bottom = scale(32))
+    // GameMenu container (`BasePanel.cpp:808,821,857-859`: x = scale(15), bottom = 8px)
     let menu_root = commands
         .spawn((
             VguiGameMenuListRoot,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(scale_x(15.0, 1024.0)),
-                bottom: Val::Px(scale_y(menu_inset, 768.0)),
+                bottom: Val::Px(8.0),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::FlexStart,
                 ..default()
@@ -218,8 +214,16 @@ pub fn update_game_menu_system(
     let buy_open = buy_opt
         .as_ref()
         .is_some_and(|b| b.category != crate::combat::buy::BuyMenuCategory::Closed);
-    if keyboard.just_pressed(KeyCode::Escape) && !console_open && !buy_open {
-        menu_state.open = !menu_state.open;
+    if keyboard.just_pressed(KeyCode::Escape) && !buy_open {
+        // CS 1.6 `CGameUI::HideGameUI()`: pressing Esc closes both GameMenu and Console together
+        if menu_state.open || console_open {
+            menu_state.open = false;
+            if let Some(ref mut c) = console_opt {
+                c.open = false;
+            }
+        } else {
+            menu_state.open = true;
+        }
     }
 
     let target_vis = if menu_state.open {

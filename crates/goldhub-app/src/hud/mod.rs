@@ -253,6 +253,11 @@ impl Plugin for HudPlugin {
                 hide_ingame_hud_on_esc_system,
             ),
         );
+        app.add_systems(
+            Update,
+            text_channels::update_console_scroll_system
+                .before(text_channels::update_console_and_dev_hud_system),
+        );
     }
 }
 
