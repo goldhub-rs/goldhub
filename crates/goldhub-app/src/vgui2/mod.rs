@@ -10,6 +10,7 @@ pub mod scoreboard;
 pub mod vdf;
 
 use bevy::prelude::*;
+use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 
 use crate::audio::GameSearchPaths;
@@ -26,6 +27,8 @@ pub struct VguiIcons {
     pub steam_icon: Option<Handle<Image>>,
     pub close_icon: Option<Handle<Image>>,
     pub resizer_icon: Option<Handle<Image>>,
+    pub up_icon: Option<Handle<Image>>,
+    pub down_icon: Option<Handle<Image>>,
 }
 
 /// Identifies a floating VGUI2 window for dragging, closing, and resizing.
@@ -73,6 +76,68 @@ pub struct VguiSteamIconSlot;
 #[derive(Component)]
 pub struct VguiResizerIconSlot;
 
+#[derive(Component)]
+pub struct VguiUpIconSlot;
+
+#[derive(Component)]
+pub struct VguiDownIconSlot;
+
+/// Spawns 1px VGUI2 3D bevel borders (`RaisedBorder` / `InsetBorder`) inside a container.
+pub fn spawn_vgui_bevel_borders(parent: &mut ChildBuilder, top_left: Color, bottom_right: Color) {
+    // Top 1px edge
+    parent.spawn((
+        BackgroundColor(top_left),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            right: Val::Px(0.0),
+            top: Val::Px(0.0),
+            height: Val::Px(1.0),
+            ..default()
+        },
+        FocusPolicy::Pass,
+    ));
+    // Left 1px edge
+    parent.spawn((
+        BackgroundColor(top_left),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            top: Val::Px(0.0),
+            bottom: Val::Px(0.0),
+            width: Val::Px(1.0),
+            ..default()
+        },
+        FocusPolicy::Pass,
+    ));
+    // Right 1px edge
+    parent.spawn((
+        BackgroundColor(bottom_right),
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(0.0),
+            top: Val::Px(0.0),
+            bottom: Val::Px(0.0),
+            width: Val::Px(1.0),
+            ..default()
+        },
+        FocusPolicy::Pass,
+    ));
+    // Bottom 1px edge
+    parent.spawn((
+        BackgroundColor(bottom_right),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            right: Val::Px(0.0),
+            bottom: Val::Px(0.0),
+            height: Val::Px(1.0),
+            ..default()
+        },
+        FocusPolicy::Pass,
+    ));
+}
+
 pub struct Vgui2Plugin;
 
 impl Plugin for Vgui2Plugin {
@@ -111,6 +176,7 @@ impl Plugin for Vgui2Plugin {
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn bind_vgui_console_tga_icons_system(
     icons: Res<VguiIcons>,
     loc: Res<VguiLocalization>,
@@ -120,6 +186,8 @@ fn bind_vgui_console_tga_icons_system(
             With<VguiSteamIconSlot>,
             Without<VguiCloseIconSlot>,
             Without<VguiResizerIconSlot>,
+            Without<VguiUpIconSlot>,
+            Without<VguiDownIconSlot>,
         ),
     >,
     mut close_q: Query<
@@ -128,6 +196,8 @@ fn bind_vgui_console_tga_icons_system(
             With<VguiCloseIconSlot>,
             Without<VguiSteamIconSlot>,
             Without<VguiResizerIconSlot>,
+            Without<VguiUpIconSlot>,
+            Without<VguiDownIconSlot>,
         ),
     >,
     mut resizer_q: Query<
@@ -136,6 +206,28 @@ fn bind_vgui_console_tga_icons_system(
             With<VguiResizerIconSlot>,
             Without<VguiSteamIconSlot>,
             Without<VguiCloseIconSlot>,
+            Without<VguiUpIconSlot>,
+            Without<VguiDownIconSlot>,
+        ),
+    >,
+    mut up_q: Query<
+        (&mut ImageNode, &mut Visibility),
+        (
+            With<VguiUpIconSlot>,
+            Without<VguiSteamIconSlot>,
+            Without<VguiCloseIconSlot>,
+            Without<VguiResizerIconSlot>,
+            Without<VguiDownIconSlot>,
+        ),
+    >,
+    mut down_q: Query<
+        (&mut ImageNode, &mut Visibility),
+        (
+            With<VguiDownIconSlot>,
+            Without<VguiSteamIconSlot>,
+            Without<VguiCloseIconSlot>,
+            Without<VguiResizerIconSlot>,
+            Without<VguiUpIconSlot>,
         ),
     >,
     mut title_q: Query<&mut Text, With<crate::hud::text_channels::HudConsoleTitleText>>,
@@ -154,6 +246,18 @@ fn bind_vgui_console_tga_icons_system(
     }
     if let Some(ref handle) = icons.resizer_icon {
         for (mut img, mut vis) in &mut resizer_q {
+            img.image = handle.clone();
+            *vis = Visibility::Inherited;
+        }
+    }
+    if let Some(ref handle) = icons.up_icon {
+        for (mut img, mut vis) in &mut up_q {
+            img.image = handle.clone();
+            *vis = Visibility::Inherited;
+        }
+    }
+    if let Some(ref handle) = icons.down_icon {
+        for (mut img, mut vis) in &mut down_q {
             img.image = handle.clone();
             *vis = Visibility::Inherited;
         }
@@ -182,6 +286,8 @@ fn load_vgui2_resources_system(
         steam_icon: vdf::load_vgui_tga("resource/icon_steam.tga", sp, &mut images),
         close_icon: vdf::load_vgui_tga("resource/icon_close.tga", sp, &mut images),
         resizer_icon: vdf::load_vgui_tga("resource/icon_resizer.tga", sp, &mut images),
+        up_icon: vdf::load_vgui_tga("resource/icon_up.tga", sp, &mut images),
+        down_icon: vdf::load_vgui_tga("resource/icon_down.tga", sp, &mut images),
     };
 }
 

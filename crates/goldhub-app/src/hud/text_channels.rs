@@ -346,6 +346,7 @@ pub struct ConsoleOverlayState {
     pub history_cursor: Option<usize>,
     pub submit_requested: bool,
     pub scroll_offset: usize,
+    pub visible_lines: usize,
 }
 
 impl Default for ConsoleOverlayState {
@@ -361,6 +362,7 @@ impl Default for ConsoleOverlayState {
             history_cursor: None,
             submit_requested: false,
             scroll_offset: 0,
+            visible_lines: 18,
         }
     }
 }
@@ -512,7 +514,24 @@ pub struct HudConsoleCompletionText;
 pub struct HudConsoleTitleText;
 
 #[derive(Component)]
-pub struct HudConsoleScrollThumb;
+pub struct HudConsoleScrollTrack;
+
+#[derive(Component, Default)]
+pub struct HudConsoleScrollThumb {
+    pub dragging: bool,
+    pub drag_start_y: f32,
+    pub drag_start_offset: usize,
+}
+
+#[derive(Component, Default)]
+pub struct HudConsoleScrollUpBtn {
+    pub was_pressed: bool,
+}
+
+#[derive(Component, Default)]
+pub struct HudConsoleScrollDownBtn {
+    pub was_pressed: bool,
+}
 
 #[derive(Component)]
 pub struct HudBuyMenuRoot;
@@ -1135,7 +1154,6 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 ..default()
             },
             BackgroundColor(frame_bg),
-            BorderColor(border_bright),
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(40.0),
@@ -1145,12 +1163,15 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),
                 padding: UiRect::all(Val::Px(8.0)),
-                border: UiRect::all(Val::Px(1.0)),
+                overflow: Overflow::clip(),
                 ..default()
             },
             GlobalZIndex(90),
             Visibility::Hidden,
         ))
+        .with_children(|win| {
+            crate::vgui2::spawn_vgui_bevel_borders(win, border_bright, border_dark);
+        })
         .id();
 
     let title_bar = commands
@@ -1161,6 +1182,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
             Node {
                 width: Val::Percent(100.0),
                 height: Val::Px(22.0),
+                flex_shrink: 0.0,
                 justify_content: JustifyContent::SpaceBetween,
                 align_items: AlignItems::Center,
                 padding: UiRect::left(Val::Px(4.0)),
@@ -1203,17 +1225,16 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 },
                 Button,
                 BackgroundColor(frame_bg),
-                BorderColor(border_bright),
                 Node {
                     width: Val::Px(18.0),
                     height: Val::Px(18.0),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
             ))
             .with_children(|btn| {
+                crate::vgui2::spawn_vgui_bevel_borders(btn, border_bright, border_dark);
                 btn.spawn((
                     crate::vgui2::VguiCloseIconSlot,
                     ImageNode::default(),
@@ -1232,19 +1253,24 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
     let history_row = commands
         .spawn((
             BackgroundColor(window_bg),
-            BorderColor(border_dark),
             Node {
                 width: Val::Percent(100.0),
                 flex_grow: 1.0,
+                flex_shrink: 1.0,
+                min_height: Val::Px(0.0),
                 flex_direction: FlexDirection::Row,
-                border: UiRect::all(Val::Px(1.0)),
+                padding: UiRect::all(Val::Px(1.0)),
                 overflow: Overflow::clip(),
                 ..default()
             },
         ))
         .with_children(|row| {
+            crate::vgui2::spawn_vgui_bevel_borders(row, border_dark, border_bright);
             row.spawn(Node {
                 flex_grow: 1.0,
+                flex_shrink: 1.0,
+                min_width: Val::Px(0.0),
+                min_height: Val::Px(0.0),
                 height: Val::Percent(100.0),
                 padding: UiRect::all(Val::Px(6.0)),
                 overflow: Overflow::clip(),
@@ -1269,6 +1295,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 BorderColor(border_dark),
                 Node {
                     width: Val::Px(17.0),
+                    flex_shrink: 0.0,
                     height: Val::Percent(100.0),
                     flex_direction: FlexDirection::Column,
                     justify_content: JustifyContent::SpaceBetween,
@@ -1278,48 +1305,92 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
             ))
             .with_children(|sb| {
                 sb.spawn((
+                    HudConsoleScrollUpBtn::default(),
+                    Button,
                     BackgroundColor(frame_bg),
-                    BorderColor(border_bright),
                     Node {
                         width: Val::Percent(100.0),
                         height: Val::Px(16.0),
-                        border: UiRect::all(Val::Px(1.0)),
+                        flex_shrink: 0.0,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
                         ..default()
                     },
-                ));
-                sb.spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_grow: 1.0,
-                    position_type: PositionType::Relative,
-                    overflow: Overflow::clip(),
-                    ..default()
-                })
-                .with_children(|track| {
-                    track.spawn((
-                        HudConsoleScrollThumb,
-                        BackgroundColor(frame_bg),
-                        BorderColor(border_bright),
+                ))
+                .with_children(|btn| {
+                    crate::vgui2::spawn_vgui_bevel_borders(btn, border_bright, border_dark);
+                    btn.spawn((
+                        crate::vgui2::VguiUpIconSlot,
+                        ImageNode::default(),
                         Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: Val::Percent(0.0),
-                            width: Val::Percent(100.0),
-                            height: Val::Percent(100.0),
-                            border: UiRect::all(Val::Px(1.0)),
+                            width: Val::Px(9.0),
+                            height: Val::Px(6.0),
                             ..default()
                         },
+                        Visibility::Hidden,
                     ));
                 });
                 sb.spawn((
+                    HudConsoleScrollTrack,
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        min_height: Val::Px(0.0),
+                        position_type: PositionType::Relative,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                ))
+                .with_children(|track| {
+                    track
+                        .spawn((
+                            HudConsoleScrollThumb::default(),
+                            Button,
+                            BackgroundColor(frame_bg),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Percent(0.0),
+                                width: Val::Percent(100.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|thumb| {
+                            crate::vgui2::spawn_vgui_bevel_borders(
+                                thumb,
+                                border_bright,
+                                border_dark,
+                            );
+                        });
+                });
+                sb.spawn((
+                    HudConsoleScrollDownBtn::default(),
+                    Button,
                     BackgroundColor(frame_bg),
-                    BorderColor(border_bright),
                     Node {
                         width: Val::Percent(100.0),
                         height: Val::Px(16.0),
-                        border: UiRect::all(Val::Px(1.0)),
+                        flex_shrink: 0.0,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
                         ..default()
                     },
-                ));
+                ))
+                .with_children(|btn| {
+                    crate::vgui2::spawn_vgui_bevel_borders(btn, border_bright, border_dark);
+                    btn.spawn((
+                        crate::vgui2::VguiDownIconSlot,
+                        ImageNode::default(),
+                        Node {
+                            width: Val::Px(9.0),
+                            height: Val::Px(6.0),
+                            ..default()
+                        },
+                        Visibility::Hidden,
+                    ));
+                });
             });
         })
         .id();
@@ -1328,6 +1399,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
         .spawn(Node {
             width: Val::Percent(100.0),
             height: Val::Px(24.0),
+            flex_shrink: 0.0,
             flex_direction: FlexDirection::Row,
             column_gap: Val::Px(8.0),
             align_items: AlignItems::Center,
@@ -1336,7 +1408,6 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
         .with_children(|row| {
             row.spawn((
                 BackgroundColor(window_bg),
-                BorderColor(border_dark),
                 Node {
                     flex_grow: 1.0,
                     flex_shrink: 1.0,
@@ -1344,12 +1415,12 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                     height: Val::Px(24.0),
                     align_items: AlignItems::Center,
                     padding: UiRect::horizontal(Val::Px(6.0)),
-                    border: UiRect::all(Val::Px(1.0)),
                     overflow: Overflow::clip(),
                     ..default()
                 },
             ))
             .with_children(|inp| {
+                crate::vgui2::spawn_vgui_bevel_borders(inp, border_dark, border_bright);
                 inp.spawn((
                     HudConsoleInputText,
                     Text::new(""),
@@ -1366,21 +1437,20 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 crate::vgui2::VguiConsoleSubmitButton,
                 Button,
                 BackgroundColor(frame_bg),
-                BorderColor(border_bright),
                 Node {
-                    width: Val::Px(64.0),
-                    min_width: Val::Px(64.0),
+                    width: Val::Px(74.0),
+                    min_width: Val::Px(74.0),
                     flex_shrink: 0.0,
                     height: Val::Px(24.0),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
             ))
             .with_children(|btn| {
+                crate::vgui2::spawn_vgui_bevel_borders(btn, border_bright, border_dark);
                 btn.spawn((
-                    Text::new("Submit"),
+                    Text::new("Отправить"),
                     TextFont {
                         font: font.clone(),
                         font_size: 12.0,
@@ -1775,18 +1845,32 @@ fn push_console_line(console: &mut ConsoleOverlayState, line: &str) {
 }
 
 /// Handles `~` (`Backquote`) console toggle & commands, plus `F8` `developer 1` HUD telemetry.
-/// Updates console buffer mouse-wheel scrolling and proportional scrollbar thumb geometry.
+/// Updates console buffer mouse-wheel scrolling, LMB thumb dragging, arrow buttons, and thumb geometry.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_console_scroll_system(
+    mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut wheel_events: EventReader<bevy::input::mouse::MouseWheel>,
     mut console: ResMut<ConsoleOverlayState>,
-    mut thumb_q: Query<&mut Node, With<HudConsoleScrollThumb>>,
+    track_q: Query<&ComputedNode, With<HudConsoleScrollTrack>>,
+    mut up_q: Query<(&Interaction, &mut HudConsoleScrollUpBtn)>,
+    mut down_q: Query<(&Interaction, &mut HudConsoleScrollDownBtn)>,
+    mut thumb_q: Query<
+        (&Interaction, &mut HudConsoleScrollThumb, &mut Node),
+        Without<HudConsoleScrollTrack>,
+    >,
 ) {
     if !console.open {
         wheel_events.clear();
+        for (_, mut thumb, _) in &mut thumb_q {
+            thumb.dragging = false;
+        }
         return;
     }
+    let vis_lines = console.visible_lines.max(1);
     let total = console.lines.len();
-    let max_scroll = total.saturating_sub(18);
+    let max_scroll = total.saturating_sub(vis_lines);
+
     for ev in wheel_events.read() {
         if ev.y > 0.0 {
             console.scroll_offset = (console.scroll_offset + 3).min(max_scroll);
@@ -1794,18 +1878,69 @@ pub fn update_console_scroll_system(
             console.scroll_offset = console.scroll_offset.saturating_sub(3);
         }
     }
-    console.scroll_offset = console.scroll_offset.min(max_scroll);
-    let thumb_pct = if total <= 18 {
+
+    for (interaction, mut btn) in &mut up_q {
+        if *interaction == Interaction::Pressed {
+            if !btn.was_pressed {
+                btn.was_pressed = true;
+                console.scroll_offset = (console.scroll_offset + 1).min(max_scroll);
+            }
+        } else {
+            btn.was_pressed = false;
+        }
+    }
+    for (interaction, mut btn) in &mut down_q {
+        if *interaction == Interaction::Pressed {
+            if !btn.was_pressed {
+                btn.was_pressed = true;
+                console.scroll_offset = console.scroll_offset.saturating_sub(1);
+            }
+        } else {
+            btn.was_pressed = false;
+        }
+    }
+
+    let thumb_pct = if total <= vis_lines {
         100.0
     } else {
-        (18.0_f32 / total as f32 * 100.0).clamp(12.0, 100.0)
+        (vis_lines as f32 / total as f32 * 100.0).clamp(12.0, 100.0)
     };
-    let top_pct = if max_scroll == 0 {
-        0.0
-    } else {
-        ((max_scroll - console.scroll_offset) as f32 / max_scroll as f32) * (100.0 - thumb_pct)
-    };
-    for mut node in &mut thumb_q {
+    let track_h = track_q.get_single().map_or(200.0, |c| c.size().y.max(20.0));
+    let free_px = (track_h * (1.0 - thumb_pct / 100.0)).max(1.0);
+    let cursor_y = windows
+        .get_single()
+        .ok()
+        .and_then(Window::cursor_position)
+        .map(|p| p.y);
+
+    for (interaction, mut thumb, mut node) in &mut thumb_q {
+        if !mouse.pressed(MouseButton::Left) {
+            thumb.dragging = false;
+        } else if *interaction == Interaction::Pressed
+            && !thumb.dragging
+            && let Some(cy) = cursor_y
+        {
+            thumb.dragging = true;
+            thumb.drag_start_y = cy;
+            thumb.drag_start_offset = console.scroll_offset;
+        }
+        if thumb.dragging
+            && let Some(cy) = cursor_y
+            && max_scroll > 0
+        {
+            let dy = cy - thumb.drag_start_y;
+            let delta_lines = ((-dy / free_px) * max_scroll as f32).round() as isize;
+            console.scroll_offset = thumb
+                .drag_start_offset
+                .saturating_add_signed(delta_lines)
+                .min(max_scroll);
+        }
+        console.scroll_offset = console.scroll_offset.min(max_scroll);
+        let top_pct = if max_scroll == 0 {
+            0.0
+        } else {
+            ((max_scroll - console.scroll_offset) as f32 / max_scroll as f32) * (100.0 - thumb_pct)
+        };
         node.height = Val::Percent(thumb_pct);
         node.top = Val::Percent(top_pct);
     }
@@ -1832,7 +1967,7 @@ pub fn update_console_and_dev_hud_system(
         Option<&ActiveWeaponState>,
     )>,
     loc: Res<CsLocalizationResource>,
-    mut root_q: Query<&mut Visibility, (With<HudConsoleRoot>, Without<HudDeveloperText>)>,
+    mut root_q: Query<(&mut Visibility, &Node), (With<HudConsoleRoot>, Without<HudDeveloperText>)>,
     mut dev_q: Query<(&mut Text, &mut Visibility), With<HudDeveloperText>>,
     mut body_q: Query<
         &mut Text,
@@ -1990,20 +2125,25 @@ pub fn update_console_and_dev_hud_system(
         }
     }
 
-    for mut vis in &mut root_q {
+    let mut vis_lines = 18_usize;
+    for (mut vis, node) in &mut root_q {
         *vis = if console.open {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+        if let Val::Px(h) = node.height {
+            vis_lines = ((h - 90.0) / 14.5).floor().max(1.0) as usize;
+        }
     }
+    console.visible_lines = vis_lines;
 
     if console.open {
         let total = console.lines.len();
-        let max_scroll = total.saturating_sub(18);
+        let max_scroll = total.saturating_sub(vis_lines);
         let scroll_offset = console.scroll_offset.min(max_scroll);
         let end = total.saturating_sub(scroll_offset);
-        let start = end.saturating_sub(18);
+        let start = end.saturating_sub(vis_lines);
         let joined: String = console
             .lines
             .iter()
