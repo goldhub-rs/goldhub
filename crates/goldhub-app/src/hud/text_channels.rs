@@ -20,7 +20,7 @@ use crate::studio::world_entity::{HostageEntity, HostageState};
 
 const MAX_CONSOLE_LINES: usize = 64;
 const MAX_CHAT_LINES: usize = 5;
-const MAX_NOTIFY_LINES: usize = 4;
+const MAX_NOTIFY_LINES: usize = 1;
 
 /// GoldSrc engine text channels matching `HUD_PRINT*` (`const.h` / `CHudTextMessage`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1138,7 +1138,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
     // Bounds: (40, 40, 560, 400), minimum 100x100, inset=8, topHeight=28, entryHeight=24, submitWide=64
     let frame_bg = Color::srgba_u8(76, 88, 68, 255); // ControlBG
     let window_bg = Color::srgba_u8(62, 70, 55, 255); // WindowBG
-    let track_bg = Color::srgba_u8(90, 106, 80, 255); // ControlDarkBG
+    let track_bg = Color::srgba_u8(54, 62, 48, 255); // Darker scrollbar track so thumb & arrows stand out
     let border_bright = Color::srgba_u8(136, 145, 128, 255); // BorderBright
     let border_dark = Color::srgba_u8(40, 46, 34, 255); // BorderDark
     let text_col = Color::srgba_u8(216, 216, 216, 255); // OffWhite / Console.TextColor
@@ -1414,7 +1414,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                     min_width: Val::Px(0.0),
                     height: Val::Px(24.0),
                     align_items: AlignItems::Center,
-                    padding: UiRect::horizontal(Val::Px(6.0)),
+                    padding: UiRect::horizontal(Val::Px(8.0)),
                     overflow: Overflow::clip(),
                     ..default()
                 },
@@ -1438,8 +1438,8 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 Button,
                 BackgroundColor(frame_bg),
                 Node {
-                    width: Val::Px(74.0),
-                    min_width: Val::Px(74.0),
+                    width: Val::Px(78.0),
+                    min_width: Val::Px(78.0),
                     flex_shrink: 0.0,
                     height: Val::Px(24.0),
                     justify_content: JustifyContent::Center,
@@ -1487,6 +1487,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
             crate::vgui2::VguiResizeHandle { window: root },
             Button,
             BackgroundColor(Color::NONE),
+            ZIndex(10),
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(2.0),

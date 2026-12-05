@@ -3653,6 +3653,7 @@ fn update_hud_nightvision_system(
 #[allow(clippy::type_complexity)]
 fn hide_ingame_hud_on_esc_system(
     menu_opt: Option<Res<crate::vgui2::VguiGameMenuState>>,
+    player_q: Query<&crate::player::PlayerController>,
     mut hud_q: Query<
         &mut Node,
         Or<(
@@ -3681,7 +3682,10 @@ fn hide_ingame_hud_on_esc_system(
         )>,
     >,
 ) {
-    let hide = menu_opt.as_ref().is_some_and(|m| m.open);
+    let is_spectator = player_q
+        .get_single()
+        .is_ok_and(|p| p.team == goldhub_game_cstrike::CsTeam::Spectator);
+    let hide = menu_opt.as_ref().is_some_and(|m| m.open) || is_spectator;
     let target = if hide { Display::None } else { Display::Flex };
     for mut node in &mut hud_q {
         if node.display != target {

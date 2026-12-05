@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -9,10 +10,12 @@ use super::res_layout::{ResControlSpec, load_res_controls};
 use super::scheme::{VguiSchemes, scale_x, scale_y};
 use super::vdf::{VguiLocalization, load_vgui_tga};
 use crate::audio::GameSearchPaths;
+use crate::camera::SpectatorCamera;
 use crate::combat::{BuyMenuCategory, BuyMenuState, parse_buy_alias};
-use crate::hud::text_channels::{ConsoleOverlayState, CsGameRulesState, HudFontResources};
-use crate::player::PlayerController;
-use goldhub_game_cstrike::BuyItem;
+use crate::hud::text_channels::{ConsoleOverlayState, HudFontResources};
+use crate::level::CurrentMapInfo;
+use crate::player::{CameraControlMode, PlayerController};
+use goldhub_game_cstrike::{BuyItem, CsTeam};
 
 /// Which CS 1.6 VGUI2 team/class dialog is open (`M` opens TeamMenu -> ClassMenu).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -32,10 +35,17 @@ pub struct VguiMenuResCache {
     pub class_t_res: Vec<ResControlSpec>,
     pub class_infos: HashMap<String, Vec<ResControlSpec>>,
     pub previews: HashMap<String, Handle<Image>>,
+    pub logo_game: Option<Handle<Image>>,
 }
 
 #[derive(Component)]
 pub struct VguiInGameMenuRoot;
+
+#[derive(Component)]
+pub struct VguiInGameLogo;
+
+#[derive(Component)]
+pub struct VguiInGameHeaderDivider;
 
 #[derive(Component)]
 pub struct VguiInGameMenuTitle;
@@ -73,6 +83,12 @@ pub struct VguiInGameActiveButtons {
     pub pending_buy_item: Option<BuyItem>,
 }
 
+#[derive(SystemParam)]
+pub struct InGameMenuPlayerCtx<'w, 's> {
+    pub player_q: Query<'w, 's, (&'static mut PlayerController, &'static mut SpectatorCamera)>,
+    pub cam_mode: Option<ResMut<'w, CameraControlMode>>,
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn spawn_ingame_menus_system(
     mut commands: Commands,
@@ -103,6 +119,7 @@ pub fn spawn_ingame_menus_system(
         cache.team_res = load_res_controls("resource/UI/Teammenu.res", sp);
         cache.class_ct_res = load_res_controls("resource/UI/Classmenu_CT.res", sp);
         cache.class_t_res = load_res_controls("resource/UI/Classmenu_TER.res", sp);
+        cache.logo_game = load_vgui_tga("resource/logo_game.tga", sp, &mut images);
 
         // Preload `classes/*.res` and `gfx/vgui/*.tga` previews for all buttons
         let mut all_fields = Vec::new();
@@ -138,6 +155,7 @@ pub fn spawn_ingame_menus_system(
             }
         }
     }
+    let logo_handle = cache.logo_game.clone();
     commands.insert_resource(cache);
     commands.init_resource::<VguiInGameActiveButtons>();
 
@@ -171,6 +189,40 @@ pub fn spawn_ingame_menus_system(
             BackgroundColor(window_bg),
             GlobalZIndex(85),
             Visibility::Hidden,
+        ))
+        .id();
+
+    let logo = commands
+        .spawn((
+            VguiInGameLogo,
+            ImageNode {
+                image: logo_handle.unwrap_or_default(),
+                ..default()
+            },
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(22.0),
+                top: Val::Px(12.0),
+                width: Val::Px(42.0),
+                height: Val::Px(42.0),
+                ..default()
+            },
+            Visibility::Inherited,
+        ))
+        .id();
+
+    let header_divider = commands
+        .spawn((
+            VguiInGameHeaderDivider,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                top: Val::Px(64.0),
+                height: Val::Px(1.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgba_u8(140, 175, 200, 170)),
         ))
         .id();
 
@@ -227,7 +279,9 @@ pub fn spawn_ingame_menus_system(
         ))
         .id();
 
-    commands.entity(root).add_children(&[title, money, divider]);
+    commands
+        .entity(root)
+        .add_children(&[logo, header_divider, title, money, divider]);
 
     // 11 reusable left-column MouseOverPanelButton slots (ypos = 116 + i*32, Cancel at 380)
     for idx in 0..11 {
@@ -266,7 +320,7 @@ pub fn spawn_ingame_menus_system(
         commands.entity(root).add_child(btn);
     }
 
-    // Right-hand `ItemInfo` / `ClassInfo` panel (`xpos=244, ypos=116, wide=300, tall=380`)
+    // Right-hand `MapInfo` / `ItemInfo` / `ClassInfo` panel (`xpos=244, ypos=116`)
     let info_panel = commands
         .spawn((
             VguiInGameInfoPanel,
@@ -277,9 +331,14 @@ pub fn spawn_ingame_menus_system(
                 width: Val::Px(scale_x(300.0, 1024.0)),
                 height: Val::Px(scale_y(340.0, 768.0)),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
+                row_gap: Val::Px(10.0),
+                padding: UiRect::ZERO,
+                border: UiRect::ZERO,
+                overflow: Overflow::clip(),
                 ..default()
             },
+            BackgroundColor(Color::NONE),
+            BorderColor(border_col),
             Visibility::Hidden,
         ))
         .with_children(|info| {
@@ -287,11 +346,13 @@ pub fn spawn_ingame_menus_system(
                 VguiInGameInfoImage,
                 ImageNode::default(),
                 Node {
-                    width: Val::Px(scale_x(256.0, 1024.0)),
-                    height: Val::Px(scale_y(128.0, 768.0)),
+                    width: Val::Px(scale_x(280.0, 1024.0)),
+                    height: Val::Px(scale_y(160.0, 768.0)),
+                    border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgba_u8(0, 0, 0, 128)),
+                BorderColor(border_col),
+                BackgroundColor(Color::srgba_u8(0, 0, 0, 160)),
             ));
             info.spawn((
                 VguiInGameInfoTitle,
@@ -318,8 +379,46 @@ pub fn spawn_ingame_menus_system(
     commands.entity(root).add_child(info_panel);
 }
 
+fn slot_digit_hotkey(keyboard: &ButtonInput<KeyCode>) -> Option<char> {
+    const MAP: [(KeyCode, KeyCode, char); 10] = [
+        (KeyCode::Digit1, KeyCode::Numpad1, '1'),
+        (KeyCode::Digit2, KeyCode::Numpad2, '2'),
+        (KeyCode::Digit3, KeyCode::Numpad3, '3'),
+        (KeyCode::Digit4, KeyCode::Numpad4, '4'),
+        (KeyCode::Digit5, KeyCode::Numpad5, '5'),
+        (KeyCode::Digit6, KeyCode::Numpad6, '6'),
+        (KeyCode::Digit7, KeyCode::Numpad7, '7'),
+        (KeyCode::Digit8, KeyCode::Numpad8, '8'),
+        (KeyCode::Digit9, KeyCode::Numpad9, '9'),
+        (KeyCode::Digit0, KeyCode::Numpad0, '0'),
+    ];
+    for (k1, k2, ch) in MAP {
+        if keyboard.just_pressed(k1) || keyboard.just_pressed(k2) {
+            return Some(ch);
+        }
+    }
+    None
+}
+
+fn load_map_briefing(map_name: &str, sp: &GameSearchPaths) -> Option<String> {
+    if map_name.is_empty() {
+        return None;
+    }
+    for dir in &sp.dirs {
+        let p = dir.join("maps").join(format!("{map_name}.txt"));
+        if let Ok(bytes) = std::fs::read(&p) {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if !text.trim().is_empty() {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn update_ingame_menus_system(
+    time: Res<Time>,
     keyboard: Res<ButtonInput<KeyCode>>,
     console: Res<ConsoleOverlayState>,
     schemes: Res<VguiSchemes>,
@@ -328,13 +427,13 @@ pub fn update_ingame_menus_system(
     mut buy_menu: ResMut<BuyMenuState>,
     mut team_class: ResMut<VguiTeamClassState>,
     mut active_btns: ResMut<VguiInGameActiveButtons>,
-    mut player_q: Query<&mut PlayerController>,
-    rules_state: Res<CsGameRulesState>,
+    mut pctx: InGameMenuPlayerCtx,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut ui_sets: ParamSet<(
         Query<&mut Visibility, With<VguiInGameMenuRoot>>,
         Query<(&mut Text, &mut Node), With<VguiInGameMenuTitle>>,
         Query<(&mut Text, &mut Node), With<VguiInGameMenuMoney>>,
+        Query<&mut Visibility, With<VguiInGameMenuDivider>>,
         Query<(
             &VguiInGameMenuButtonSlot,
             &Interaction,
@@ -357,7 +456,7 @@ pub fn update_ingame_menus_system(
         *team_class = VguiTeamClassState::Closed;
     }
 
-    let Ok(mut player) = player_q.get_single_mut() else {
+    let Ok((mut player, mut spec)) = pctx.player_q.get_single_mut() else {
         return;
     };
 
@@ -383,7 +482,7 @@ pub fn update_ingame_menus_system(
     let (sw, sh) = windows
         .get_single()
         .map_or((1024.0, 768.0), |w| (w.width(), w.height()));
-    let is_ct = player.team == goldhub_game_cstrike::CsTeam::CounterTerrorist;
+    let is_ct = player.team == CsTeam::CounterTerrorist;
 
     // Pick `.res` file path matching current active menu
     let (title_str, controls): (String, Vec<ResControlSpec>) = if show_buy {
@@ -446,16 +545,13 @@ pub fn update_ingame_menus_system(
             (**txt).clone_from(&title_str);
         }
         node.left = Val::Px(scale_x(76.0, sw));
-        node.top = Val::Px(scale_y(22.0, sh));
+        node.top = Val::Px(scale_y(20.0, sh));
     }
 
     let money_str = if show_buy {
         format!("Money: ${}", player.money)
     } else {
-        format!(
-            "CT {} : {} T",
-            rules_state.rules.ct_score, rules_state.rules.t_score
-        )
+        String::new()
     };
     for (mut txt, mut node) in &mut ui_sets.p2() {
         if **txt != money_str {
@@ -465,8 +561,18 @@ pub fn update_ingame_menus_system(
         node.top = Val::Px(scale_y(36.0, sh));
     }
 
-    // Collect interactive buttons from `.res` (preserving exact MainBuyMenu Autobuy/Rebuy right column;
-    // hiding Condition Zero 5th classes `spetsnaz`/`militia` per CS 1.6 rules).
+    for mut div_vis in &mut ui_sets.p3() {
+        let target = if show_buy {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *div_vis != target {
+            *div_vis = target;
+        }
+    }
+
+    // Collect interactive buttons from `.res` (hiding Condition Zero 5th classes & VIP per CS 1.6 rules).
     let btn_specs: Vec<&ResControlSpec> = controls
         .iter()
         .filter(|c| {
@@ -484,7 +590,7 @@ pub fn update_ingame_menus_system(
     let btn_armed = client.color("SelectionBG", Color::srgba_u8(255, 176, 0, 100));
 
     let mut clicked_cmd: Option<String> = None;
-    for (slot, interaction, mut vis, mut bg, mut node) in &mut ui_sets.p3() {
+    for (slot, interaction, mut vis, mut bg, mut node) in &mut ui_sets.p4() {
         if let Some(spec) = btn_specs.get(slot.0) {
             *vis = Visibility::Inherited;
             let x = spec.xpos.parse::<f32>().unwrap_or(76.0);
@@ -520,7 +626,7 @@ pub fn update_ingame_menus_system(
         }
     }
 
-    for (bt, mut txt) in &mut ui_sets.p4() {
+    for (bt, mut txt) in &mut ui_sets.p5() {
         if let Some(spec) = btn_specs.get(bt.0) {
             let label = loc.resolve(&spec.label_text);
             let formatted = if spec.cost > 0 {
@@ -534,7 +640,37 @@ pub fn update_ingame_menus_system(
         }
     }
 
-    // Handle mouse click actions for `.res` commands
+    // Keyboard slot selection (`0-9`, `Space`, `Enter`) in TeamMenu & ClassMenu
+    if show_tc && clicked_cmd.is_none() {
+        if let Some(ch) = slot_digit_hotkey(&keyboard) {
+            let mut prefix = String::with_capacity(2);
+            prefix.push(ch);
+            prefix.push(' ');
+            if let Some(spec) = btn_specs.iter().find(|s| {
+                let lbl = loc.resolve(&s.label_text);
+                lbl.starts_with(&prefix)
+                    || (ch == '0' && s.command.eq_ignore_ascii_case("vguicancel"))
+                    || s.command.to_ascii_lowercase().ends_with(&format!(" {ch}"))
+            }) {
+                clicked_cmd = Some(spec.command.clone());
+            }
+        } else if keyboard.just_pressed(KeyCode::Enter)
+            || keyboard.just_pressed(KeyCode::NumpadEnter)
+            || keyboard.just_pressed(KeyCode::Space)
+        {
+            if let Some(ref hf) = active_btns.hovered_field
+                && let Some(spec) = btn_specs
+                    .iter()
+                    .find(|s| s.field_name.eq_ignore_ascii_case(hf))
+            {
+                clicked_cmd = Some(spec.command.clone());
+            } else if let Some(first) = btn_specs.first() {
+                clicked_cmd = Some(first.command.clone());
+            }
+        }
+    }
+
+    // Handle click / hotkey actions for `.res` commands
     if let Some(cmd) = clicked_cmd {
         let lower = cmd.to_ascii_lowercase();
         if lower == "vguicancel" || lower.starts_with("vguicancel;") {
@@ -555,16 +691,37 @@ pub fn update_ingame_menus_system(
         } else if let Some(rest) = lower.strip_prefix("jointeam ") {
             let team_id = rest.trim().parse::<u8>().unwrap_or(5);
             player.team = match team_id {
-                1 => goldhub_game_cstrike::CsTeam::Terrorist,
-                6 => goldhub_game_cstrike::CsTeam::Spectator,
-                _ => goldhub_game_cstrike::CsTeam::CounterTerrorist,
+                1 => CsTeam::Terrorist,
+                2 => CsTeam::CounterTerrorist,
+                6 => CsTeam::Spectator,
+                // Auto-select (`5` / `0`): ReGameDLL `SelectDefaultTeam` 50/50 when teams are even
+                _ => {
+                    let bits = time.elapsed_secs_f64().to_bits() ^ 0x9E37_79B9_7F4A_7C15;
+                    if bits & 1 == 0 {
+                        CsTeam::Terrorist
+                    } else {
+                        CsTeam::CounterTerrorist
+                    }
+                }
             };
             if team_id == 6 {
+                spec.yaw = player.yaw;
+                spec.pitch = player.pitch;
+                spec.is_active = true;
+                player.is_active = false;
+                if let Some(ref mut cm) = pctx.cam_mode {
+                    **cm = CameraControlMode::Spectator;
+                }
                 *team_class = VguiTeamClassState::Closed;
             } else {
                 *team_class = VguiTeamClassState::ClassMenu;
             }
         } else if lower.starts_with("joinclass ") {
+            spec.is_active = false;
+            player.is_active = true;
+            if let Some(ref mut cm) = pctx.cam_mode {
+                **cm = CameraControlMode::Player;
+            }
             *team_class = VguiTeamClassState::Closed;
             reset_events.send(crate::entity::RoundResetEvent);
         } else if let Some(item) = parse_buy_alias(&lower) {
@@ -580,99 +737,149 @@ pub fn update_ingame_menus_system(
     }
 }
 
-/// Updates the right-hand `ItemInfo` / `ClassInfo` panel (`classes/<field>.res` + `gfx/vgui/*.tga`)
+/// Updates the right-hand `MapInfo` / `ItemInfo` / `ClassInfo` panel
 /// in a separate system to avoid Bevy `B0001` query conflicts on `Visibility`, `Node`, and `Text`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn update_ingame_info_panel_system(
     loc: Res<VguiLocalization>,
     cache: Res<VguiMenuResCache>,
+    schemes: Res<VguiSchemes>,
     buy_menu: Res<BuyMenuState>,
     team_class: Res<VguiTeamClassState>,
     active_btns: Res<VguiInGameActiveButtons>,
+    search_paths: Option<Res<GameSearchPaths>>,
+    current_map: Option<Res<CurrentMapInfo>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut info_sets: ParamSet<(
-        Query<(&mut Visibility, &mut Node), With<VguiInGameInfoPanel>>,
-        Query<(&mut ImageNode, &mut Visibility), With<VguiInGameInfoImage>>,
+        Query<(&mut Visibility, &mut Node, &mut BackgroundColor), With<VguiInGameInfoPanel>>,
+        Query<(&mut ImageNode, &mut Visibility, &mut Node), With<VguiInGameInfoImage>>,
         Query<&mut Text, (With<VguiInGameInfoTitle>, Without<VguiInGameInfoBody>)>,
         Query<&mut Text, (With<VguiInGameInfoBody>, Without<VguiInGameInfoTitle>)>,
     )>,
 ) {
     let show_buy = buy_menu.is_open();
-    let show_info = (show_buy && buy_menu.category != BuyMenuCategory::Main)
-        || (!show_buy && *team_class == VguiTeamClassState::ClassMenu);
+    let show_team = !show_buy && *team_class == VguiTeamClassState::TeamMenu;
+    let show_class = !show_buy && *team_class == VguiTeamClassState::ClassMenu;
+    let show_info =
+        show_team || show_class || (show_buy && buy_menu.category != BuyMenuCategory::Main);
     let (sw, sh) = windows
         .get_single()
         .map_or((1024.0, 768.0), |w| (w.width(), w.height()));
+    let _border_col = schemes
+        .client
+        .color("BorderBright", Color::srgba_u8(188, 112, 0, 128));
 
-    for (mut vis, mut node) in &mut info_sets.p0() {
+    for (mut vis, mut node, mut bg) in &mut info_sets.p0() {
         *vis = if show_info {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
-        node.left = Val::Px(scale_x(244.0, sw));
-        node.top = Val::Px(scale_y(116.0, sh));
-        node.width = Val::Px(scale_x(300.0, sw));
-        node.height = Val::Px(scale_y(340.0, sh));
+        if show_team {
+            node.left = Val::Px(scale_x(240.0, sw));
+            node.top = Val::Px(scale_y(116.0, sh));
+            node.width = Val::Px(scale_x(360.0, sw));
+            node.height = Val::Px(scale_y(286.0, sh));
+            node.padding = UiRect::all(Val::Px(10.0));
+            node.border = UiRect::all(Val::Px(1.0));
+            bg.0 = Color::srgba_u8(0, 0, 0, 140);
+        } else {
+            node.left = Val::Px(scale_x(244.0, sw));
+            node.top = Val::Px(scale_y(116.0, sh));
+            node.width = Val::Px(scale_x(320.0, sw));
+            node.height = Val::Px(scale_y(340.0, sh));
+            node.padding = UiRect::ZERO;
+            node.border = UiRect::ZERO;
+            bg.0 = Color::NONE;
+        }
     }
-    if show_info {
-        let preview_key = active_btns
-            .hovered_field
-            .clone()
-            .or_else(|| {
-                active_btns.field_names[0]
-                    .as_ref()
-                    .map(|s| s.to_ascii_lowercase())
-            })
-            .unwrap_or_default();
-        let preview_img = cache.previews.get(&preview_key).cloned();
-        for (mut img_node, mut vis) in &mut info_sets.p1() {
-            if let Some(ref handle) = preview_img {
-                img_node.image = handle.clone();
-                *vis = Visibility::Inherited;
-            } else {
-                *vis = Visibility::Hidden;
-            }
-        }
+    if !show_info {
+        return;
+    }
 
-        let mut info_title = preview_key.to_ascii_uppercase();
-        let mut info_lines = Vec::new();
-        if let Some(specs) = cache.class_infos.get(&preview_key) {
-            let labels: Vec<&ResControlSpec> = specs
-                .iter()
-                .filter(|s| s.control_name == "Label" && !s.label_text.is_empty())
-                .collect();
-            let mut idx = 0;
-            while idx < labels.len() {
-                let s = labels[idx];
-                let resolved = loc.resolve(&s.label_text);
-                if s.field_name.eq_ignore_ascii_case("className") {
-                    info_title = resolved.to_string();
-                    idx += 1;
-                } else if idx + 1 < labels.len() && labels[idx + 1].ypos == s.ypos {
-                    // Pair left stat label (`xpos=0`) with right stat value (`xpos=140`) on the same row
-                    let rhs = loc.resolve(&labels[idx + 1].label_text);
-                    info_lines.push(format!("{resolved}  {rhs}"));
-                    idx += 2;
-                } else {
-                    info_lines.push(resolved.to_string());
-                    idx += 1;
-                }
-            }
-        } else if active_btns.hovered_cost > 0 {
-            info_lines.push(format!("Price: ${}", active_btns.hovered_cost));
+    if show_team {
+        for (_, mut vis, _) in &mut info_sets.p1() {
+            *vis = Visibility::Hidden;
         }
-
+        let map_name = current_map.as_ref().map_or("", |m| m.map_name.as_str());
+        let briefing = search_paths
+            .as_deref()
+            .and_then(|sp| load_map_briefing(map_name, sp))
+            .unwrap_or_else(|| format!("{map_name} - Counter-Strike"));
         for mut t in &mut info_sets.p2() {
-            if **t != info_title {
-                (**t).clone_from(&info_title);
+            if !t.is_empty() {
+                t.clear();
             }
         }
-        let body_joined = info_lines.join("\n");
         for mut t in &mut info_sets.p3() {
-            if **t != body_joined {
-                (**t).clone_from(&body_joined);
+            if **t != briefing {
+                (**t).clone_from(&briefing);
             }
+        }
+        return;
+    }
+
+    let preview_key = active_btns
+        .hovered_field
+        .clone()
+        .or_else(|| {
+            active_btns.field_names[0]
+                .as_ref()
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    let preview_img = cache.previews.get(&preview_key).cloned();
+    for (mut img_node, mut vis, mut img_rect) in &mut info_sets.p1() {
+        img_rect.width = Val::Px(scale_x(280.0, sw));
+        img_rect.height = Val::Px(scale_y(160.0, sh));
+        if let Some(ref handle) = preview_img {
+            img_node.image = handle.clone();
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
+
+    let mut info_title = if show_class {
+        String::new()
+    } else {
+        preview_key.to_ascii_uppercase()
+    };
+    let mut info_lines = Vec::new();
+    if let Some(specs) = cache.class_infos.get(&preview_key) {
+        let labels: Vec<&ResControlSpec> = specs
+            .iter()
+            .filter(|s| s.control_name == "Label" && !s.label_text.is_empty())
+            .collect();
+        let mut idx = 0;
+        while idx < labels.len() {
+            let s = labels[idx];
+            let resolved = loc.resolve(&s.label_text);
+            if s.field_name.eq_ignore_ascii_case("className") {
+                info_title = resolved.to_string();
+                idx += 1;
+            } else if idx + 1 < labels.len() && labels[idx + 1].ypos == s.ypos {
+                let rhs = loc.resolve(&labels[idx + 1].label_text);
+                info_lines.push(format!("{resolved}  {rhs}"));
+                idx += 2;
+            } else {
+                info_lines.push(resolved.to_string());
+                idx += 1;
+            }
+        }
+    } else if active_btns.hovered_cost > 0 {
+        info_lines.push(format!("Price: ${}", active_btns.hovered_cost));
+    }
+
+    for mut t in &mut info_sets.p2() {
+        if **t != info_title {
+            (**t).clone_from(&info_title);
+        }
+    }
+    let body_joined = info_lines.join("\n");
+    for mut t in &mut info_sets.p3() {
+        if **t != body_joined {
+            (**t).clone_from(&body_joined);
         }
     }
 }
