@@ -771,8 +771,13 @@ pub fn update_ingame_info_panel_system(
         Query<(&mut Visibility, &mut Node), With<VguiInGameInfoImageFrame>>,
         Query<&mut ImageNode, With<VguiInGameInfoImage>>,
         Query<
-            (&mut Text, &mut Visibility),
-            (With<VguiInGameInfoTitle>, Without<VguiInGameInfoBody>),
+            (&mut Text, &mut Visibility, &mut Node),
+            (
+                With<VguiInGameInfoTitle>,
+                Without<VguiInGameInfoBody>,
+                Without<VguiInGameInfoPanel>,
+                Without<VguiInGameInfoImageFrame>,
+            ),
         >,
         Query<&mut Text, (With<VguiInGameInfoBody>, Without<VguiInGameInfoTitle>)>,
     )>,
@@ -815,19 +820,21 @@ pub fn update_ingame_info_panel_system(
     }
 
     if show_team {
-        for (mut vis, _) in &mut info_sets.p1() {
+        for (mut vis, mut frame_node) in &mut info_sets.p1() {
             *vis = Visibility::Hidden;
+            frame_node.display = Display::None;
         }
         let map_name = current_map.as_ref().map_or("", |m| m.map_name.as_str());
         let briefing = search_paths
             .as_deref()
             .and_then(|sp| load_map_briefing(map_name, sp))
             .unwrap_or_else(|| format!("{map_name} - Counter-Strike"));
-        for (mut t, mut vis) in &mut info_sets.p3() {
+        for (mut t, mut vis, mut tnode) in &mut info_sets.p3() {
             if !t.is_empty() {
                 t.clear();
             }
             *vis = Visibility::Hidden;
+            tnode.display = Display::None;
         }
         for mut t in &mut info_sets.p4() {
             if **t != briefing {
@@ -850,11 +857,13 @@ pub fn update_ingame_info_panel_system(
     for (mut vis, mut frame_node) in &mut info_sets.p1() {
         frame_node.width = Val::Px(scale_x(300.0, sw));
         frame_node.height = Val::Px(scale_y(196.0, sh));
-        *vis = if preview_img.is_some() {
-            Visibility::Inherited
+        if preview_img.is_some() {
+            *vis = Visibility::Inherited;
+            frame_node.display = Display::Flex;
         } else {
-            Visibility::Hidden
-        };
+            *vis = Visibility::Hidden;
+            frame_node.display = Display::None;
+        }
     }
     if let Some(ref handle) = preview_img {
         for mut img_node in &mut info_sets.p2() {
@@ -897,15 +906,17 @@ pub fn update_ingame_info_panel_system(
         info_lines.push(format!("Price: ${}", active_btns.hovered_cost));
     }
 
-    for (mut t, mut vis) in &mut info_sets.p3() {
+    for (mut t, mut vis, mut tnode) in &mut info_sets.p3() {
         if **t != info_title {
             (**t).clone_from(&info_title);
         }
-        *vis = if info_title.is_empty() {
-            Visibility::Hidden
+        if info_title.is_empty() {
+            *vis = Visibility::Hidden;
+            tnode.display = Display::None;
         } else {
-            Visibility::Inherited
-        };
+            *vis = Visibility::Inherited;
+            tnode.display = Display::Flex;
+        }
     }
     let body_joined = info_lines.join("\n");
     for mut t in &mut info_sets.p4() {
