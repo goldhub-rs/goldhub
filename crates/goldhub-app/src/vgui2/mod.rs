@@ -96,6 +96,7 @@ pub fn spawn_vgui_bevel_borders(parent: &mut ChildBuilder, top_left: Color, bott
             ..default()
         },
         FocusPolicy::Pass,
+        ZIndex(2),
     ));
     // Left 1px edge
     parent.spawn((
@@ -109,6 +110,7 @@ pub fn spawn_vgui_bevel_borders(parent: &mut ChildBuilder, top_left: Color, bott
             ..default()
         },
         FocusPolicy::Pass,
+        ZIndex(2),
     ));
     // Right 1px edge
     parent.spawn((
@@ -122,6 +124,7 @@ pub fn spawn_vgui_bevel_borders(parent: &mut ChildBuilder, top_left: Color, bott
             ..default()
         },
         FocusPolicy::Pass,
+        ZIndex(2),
     ));
     // Bottom 1px edge
     parent.spawn((
@@ -135,6 +138,7 @@ pub fn spawn_vgui_bevel_borders(parent: &mut ChildBuilder, top_left: Color, bott
             ..default()
         },
         FocusPolicy::Pass,
+        ZIndex(2),
     ));
 }
 

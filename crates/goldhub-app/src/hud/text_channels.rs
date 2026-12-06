@@ -1490,10 +1490,10 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
             ZIndex(10),
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(2.0),
-                bottom: Val::Px(2.0),
-                width: Val::Px(14.0),
-                height: Val::Px(14.0),
+                right: Val::Px(4.0),
+                bottom: Val::Px(4.0),
+                width: Val::Px(12.0),
+                height: Val::Px(12.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
@@ -1504,8 +1504,8 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 crate::vgui2::VguiResizerIconSlot,
                 ImageNode::default(),
                 Node {
-                    width: Val::Px(14.0),
-                    height: Val::Px(14.0),
+                    width: Val::Px(12.0),
+                    height: Val::Px(12.0),
                     ..default()
                 },
                 Visibility::Hidden,
@@ -2097,7 +2097,9 @@ pub fn update_console_and_dev_hud_system(
             let cmd = console.input.trim().to_string();
             console.input.clear();
             console.history_cursor = None;
-            if !cmd.is_empty() {
+            if cmd.is_empty() {
+                push_console_line(&mut console, "] ");
+            } else {
                 if console.history.last().is_none_or(|prev| prev != &cmd) {
                     console.history.push(cmd.clone());
                     if console.history.len() > 100 {
