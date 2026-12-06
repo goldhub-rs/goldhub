@@ -58,6 +58,14 @@ impl VdfNode {
     }
 
     #[must_use]
+    pub fn get_last_str(&self, key: &str) -> Option<&str> {
+        self.as_block()?
+            .iter()
+            .rfind(|n| n.key.eq_ignore_ascii_case(key))
+            .and_then(Self::as_str)
+    }
+
+    #[must_use]
     pub fn get_i32(&self, key: &str) -> Option<i32> {
         self.get_str(key).and_then(|s| s.trim().parse::<i32>().ok())
     }

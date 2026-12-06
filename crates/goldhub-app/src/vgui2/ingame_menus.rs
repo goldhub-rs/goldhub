@@ -17,6 +17,8 @@ use crate::level::CurrentMapInfo;
 use crate::player::{CameraControlMode, PlayerController};
 use goldhub_game_cstrike::{BuyItem, CsTeam};
 
+const HEADER_OFFSET_Y: f32 = 67.0;
+
 /// Which CS 1.6 VGUI2 team/class dialog is open (`M` opens TeamMenu -> ClassMenu).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum VguiTeamClassState {
@@ -35,7 +37,7 @@ pub struct VguiMenuResCache {
     pub class_t_res: Vec<ResControlSpec>,
     pub class_infos: HashMap<String, Vec<ResControlSpec>>,
     pub previews: HashMap<String, Handle<Image>>,
-    pub logo_game: Option<Handle<Image>>,
+    pub cs_logo: Option<Handle<Image>>,
 }
 
 #[derive(Component)]
@@ -43,9 +45,6 @@ pub struct VguiInGameMenuRoot;
 
 #[derive(Component)]
 pub struct VguiInGameLogo;
-
-#[derive(Component)]
-pub struct VguiInGameHeaderDivider;
 
 #[derive(Component)]
 pub struct VguiInGameMenuTitle;
@@ -64,6 +63,9 @@ pub struct VguiInGameMenuButtonText(pub usize);
 
 #[derive(Component)]
 pub struct VguiInGameInfoPanel;
+
+#[derive(Component)]
+pub struct VguiInGameInfoImageFrame;
 
 #[derive(Component)]
 pub struct VguiInGameInfoImage;
@@ -119,7 +121,7 @@ pub fn spawn_ingame_menus_system(
         cache.team_res = load_res_controls("resource/UI/Teammenu.res", sp);
         cache.class_ct_res = load_res_controls("resource/UI/Classmenu_CT.res", sp);
         cache.class_t_res = load_res_controls("resource/UI/Classmenu_TER.res", sp);
-        cache.logo_game = load_vgui_tga("resource/logo_game.tga", sp, &mut images);
+        cache.cs_logo = load_vgui_tga("gfx/vgui/CS_logo.tga", sp, &mut images);
 
         // Preload `classes/*.res` and `gfx/vgui/*.tga` previews for all buttons
         let mut all_fields = Vec::new();
@@ -155,12 +157,12 @@ pub fn spawn_ingame_menus_system(
             }
         }
     }
-    let logo_handle = cache.logo_game.clone();
+    let logo_handle = cache.cs_logo.clone();
     commands.insert_resource(cache);
     commands.init_resource::<VguiInGameActiveButtons>();
 
     let client = &schemes.client;
-    let window_bg = client.color("WindowBG", Color::srgba_u8(0, 0, 0, 200));
+    let window_bg = client.color("WindowBG", Color::srgba_u8(0, 0, 0, 215));
     let btn_bg = client.color("ButtonBG", Color::srgba_u8(0, 0, 0, 64));
     let border_col = client.color("BorderBright", Color::srgba_u8(188, 112, 0, 128));
     let amber = client.color("BaseText", Color::srgba_u8(255, 176, 0, 255));
@@ -171,7 +173,7 @@ pub fn spawn_ingame_menus_system(
         .as_ref()
         .map_or_else(Handle::default, |f| f.ui_font.clone());
 
-    // Centered rounded VGUI2 window (`left/right/top/bottom: 32px`, `BorderRadius(12px)`)
+    // Borderless root container split into top Header + 3px transparent gap + bottom Body (CS 1.6 1:1)
     let root = commands
         .spawn((
             VguiInGameMenuRoot,
@@ -181,86 +183,83 @@ pub fn spawn_ingame_menus_system(
                 right: Val::Px(32.0),
                 top: Val::Px(32.0),
                 bottom: Val::Px(32.0),
-                border: UiRect::all(Val::Px(1.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(3.0),
                 ..default()
             },
-            BorderRadius::all(Val::Px(12.0)),
-            BorderColor(border_col),
-            BackgroundColor(window_bg),
+            BackgroundColor(Color::NONE),
             GlobalZIndex(85),
             Visibility::Hidden,
         ))
         .id();
 
-    let logo = commands
+    let header_panel = commands
         .spawn((
-            VguiInGameLogo,
-            ImageNode {
-                image: logo_handle.unwrap_or_default(),
-                ..default()
-            },
             Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(22.0),
-                top: Val::Px(12.0),
-                width: Val::Px(42.0),
-                height: Val::Px(42.0),
+                width: Val::Percent(100.0),
+                height: Val::Px(64.0),
+                flex_shrink: 0.0,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(Val::Px(24.0)),
+                column_gap: Val::Px(18.0),
                 ..default()
             },
-            Visibility::Inherited,
+            BorderRadius::top(Val::Px(12.0)),
+            BackgroundColor(window_bg),
         ))
+        .with_children(|hdr| {
+            hdr.spawn((
+                VguiInGameLogo,
+                ImageNode {
+                    image: logo_handle.unwrap_or_default(),
+                    ..default()
+                },
+                Node {
+                    width: Val::Px(42.0),
+                    height: Val::Px(42.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+            ));
+            hdr.spawn((
+                VguiInGameMenuTitle,
+                Text::new("BUY MENU"),
+                TextFont {
+                    font: font.clone(),
+                    font_size: 24.0,
+                    font_smoothing: bevy::text::FontSmoothing::None,
+                },
+                TextColor(amber),
+            ));
+            hdr.spawn((
+                VguiInGameMenuMoney,
+                Text::new(""),
+                TextFont {
+                    font: small_font.clone(),
+                    font_size: 14.0,
+                    font_smoothing: bevy::text::FontSmoothing::None,
+                },
+                TextColor(amber),
+                Node {
+                    margin: UiRect::left(Val::Px(16.0)),
+                    ..default()
+                },
+            ));
+        })
         .id();
 
-    let header_divider = commands
+    let body_panel = commands
         .spawn((
-            VguiInGameHeaderDivider,
             Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                right: Val::Px(0.0),
-                top: Val::Px(64.0),
-                height: Val::Px(1.0),
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                position_type: PositionType::Relative,
+                overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(Color::srgba_u8(140, 175, 200, 170)),
-        ))
-        .id();
-
-    let title = commands
-        .spawn((
-            VguiInGameMenuTitle,
-            Text::new("BUY MENU"),
-            TextFont {
-                font: font.clone(),
-                font_size: 24.0,
-                font_smoothing: bevy::text::FontSmoothing::None,
-            },
-            TextColor(amber),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(scale_x(76.0, 1024.0)),
-                top: Val::Px(scale_y(22.0, 768.0)),
-                ..default()
-            },
-        ))
-        .id();
-
-    let money = commands
-        .spawn((
-            VguiInGameMenuMoney,
-            Text::new(""),
-            TextFont {
-                font: small_font.clone(),
-                font_size: 14.0,
-                font_smoothing: bevy::text::FontSmoothing::None,
-            },
-            TextColor(amber),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(scale_x(200.0, 1024.0)),
-                top: Val::Px(scale_y(36.0, 768.0)),
-                ..default()
-            },
+            BorderRadius::bottom(Val::Px(12.0)),
+            BackgroundColor(window_bg),
         ))
         .id();
 
@@ -270,7 +269,7 @@ pub fn spawn_ingame_menus_system(
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(scale_x(236.0, 1024.0)),
-                top: Val::Px(scale_y(116.0, 768.0)),
+                top: Val::Px(scale_y(116.0 - HEADER_OFFSET_Y, 768.0)),
                 width: Val::Px(2.0),
                 height: Val::Px(scale_y(284.0, 768.0)),
                 ..default()
@@ -278,12 +277,9 @@ pub fn spawn_ingame_menus_system(
             BackgroundColor(border_col),
         ))
         .id();
+    commands.entity(body_panel).add_child(divider);
 
-    commands
-        .entity(root)
-        .add_children(&[logo, header_divider, title, money, divider]);
-
-    // 11 reusable left-column MouseOverPanelButton slots (ypos = 116 + i*32, Cancel at 380)
+    // 11 reusable left-column MouseOverPanelButton slots
     for idx in 0..11 {
         let btn = commands
             .spawn((
@@ -292,7 +288,10 @@ pub fn spawn_ingame_menus_system(
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(scale_x(76.0, 1024.0)),
-                    top: Val::Px(scale_y(116.0 + (idx as f32) * 32.0, 768.0)),
+                    top: Val::Px(scale_y(
+                        116.0 - HEADER_OFFSET_Y + (idx as f32) * 32.0,
+                        768.0,
+                    )),
                     width: Val::Px(scale_x(148.0, 1024.0)),
                     height: Val::Px(scale_y(20.0, 768.0)),
                     align_items: AlignItems::Center,
@@ -317,18 +316,18 @@ pub fn spawn_ingame_menus_system(
                 ));
             })
             .id();
-        commands.entity(root).add_child(btn);
+        commands.entity(body_panel).add_child(btn);
     }
 
-    // Right-hand `MapInfo` / `ItemInfo` / `ClassInfo` panel (`xpos=244, ypos=116`)
+    // Right-hand `MapInfo` / `ItemInfo` / `ClassInfo` panel
     let info_panel = commands
         .spawn((
             VguiInGameInfoPanel,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(scale_x(244.0, 1024.0)),
-                top: Val::Px(scale_y(116.0, 768.0)),
-                width: Val::Px(scale_x(300.0, 1024.0)),
+                top: Val::Px(scale_y(116.0 - HEADER_OFFSET_Y, 768.0)),
+                width: Val::Px(scale_x(320.0, 1024.0)),
                 height: Val::Px(scale_y(340.0, 768.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(10.0),
@@ -343,17 +342,31 @@ pub fn spawn_ingame_menus_system(
         ))
         .with_children(|info| {
             info.spawn((
-                VguiInGameInfoImage,
-                ImageNode::default(),
+                VguiInGameInfoImageFrame,
                 Node {
-                    width: Val::Px(scale_x(280.0, 1024.0)),
-                    height: Val::Px(scale_y(160.0, 768.0)),
+                    width: Val::Px(scale_x(300.0, 1024.0)),
+                    height: Val::Px(scale_y(196.0, 768.0)),
+                    flex_shrink: 0.0,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
                     border: UiRect::all(Val::Px(1.0)),
+                    overflow: Overflow::clip(),
                     ..default()
                 },
                 BorderColor(border_col),
-                BackgroundColor(Color::srgba_u8(0, 0, 0, 160)),
-            ));
+                BackgroundColor(Color::BLACK),
+            ))
+            .with_children(|frame| {
+                frame.spawn((
+                    VguiInGameInfoImage,
+                    ImageNode::default(),
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                ));
+            });
             info.spawn((
                 VguiInGameInfoTitle,
                 Text::new(""),
@@ -376,7 +389,10 @@ pub fn spawn_ingame_menus_system(
             ));
         })
         .id();
-    commands.entity(root).add_child(info_panel);
+    commands.entity(body_panel).add_child(info_panel);
+    commands
+        .entity(root)
+        .add_children(&[header_panel, body_panel]);
 }
 
 fn slot_digit_hotkey(keyboard: &ButtonInput<KeyCode>) -> Option<char> {
@@ -431,9 +447,9 @@ pub fn update_ingame_menus_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut ui_sets: ParamSet<(
         Query<&mut Visibility, With<VguiInGameMenuRoot>>,
-        Query<(&mut Text, &mut Node), With<VguiInGameMenuTitle>>,
-        Query<(&mut Text, &mut Node), With<VguiInGameMenuMoney>>,
-        Query<&mut Visibility, With<VguiInGameMenuDivider>>,
+        Query<&mut Text, With<VguiInGameMenuTitle>>,
+        Query<&mut Text, With<VguiInGameMenuMoney>>,
+        Query<(&mut Visibility, &mut Node), With<VguiInGameMenuDivider>>,
         Query<(
             &VguiInGameMenuButtonSlot,
             &Interaction,
@@ -540,12 +556,10 @@ pub fn update_ingame_menus_system(
         (loc.resolve("#Cstrike_Join_Class").to_string(), list.clone())
     };
 
-    for (mut txt, mut node) in &mut ui_sets.p1() {
+    for mut txt in &mut ui_sets.p1() {
         if **txt != title_str {
             (**txt).clone_from(&title_str);
         }
-        node.left = Val::Px(scale_x(76.0, sw));
-        node.top = Val::Px(scale_y(20.0, sh));
     }
 
     let money_str = if show_buy {
@@ -553,15 +567,13 @@ pub fn update_ingame_menus_system(
     } else {
         String::new()
     };
-    for (mut txt, mut node) in &mut ui_sets.p2() {
+    for mut txt in &mut ui_sets.p2() {
         if **txt != money_str {
             (**txt).clone_from(&money_str);
         }
-        node.left = Val::Px(scale_x(200.0, sw));
-        node.top = Val::Px(scale_y(36.0, sh));
     }
 
-    for mut div_vis in &mut ui_sets.p3() {
+    for (mut div_vis, mut div_node) in &mut ui_sets.p3() {
         let target = if show_buy {
             Visibility::Inherited
         } else {
@@ -570,9 +582,13 @@ pub fn update_ingame_menus_system(
         if *div_vis != target {
             *div_vis = target;
         }
+        div_node.left = Val::Px(scale_x(236.0, sw));
+        div_node.top = Val::Px(scale_y(116.0 - HEADER_OFFSET_Y, sh));
+        div_node.height = Val::Px(scale_y(284.0, sh));
     }
 
-    // Collect interactive buttons from `.res` (hiding Condition Zero 5th classes & VIP per CS 1.6 rules).
+    // Collect interactive buttons from `.res` (hiding Condition Zero 5th classes, VIP, and ClassMenu Cancel).
+    let hide_cancel = !show_buy && *team_class == VguiTeamClassState::ClassMenu;
     let btn_specs: Vec<&ResControlSpec> = controls
         .iter()
         .filter(|c| {
@@ -581,6 +597,7 @@ pub fn update_ingame_menus_system(
                 && !c.field_name.eq_ignore_ascii_case("spetsnaz")
                 && !c.field_name.eq_ignore_ascii_case("militia")
                 && !c.field_name.eq_ignore_ascii_case("vipbutton")
+                && !(hide_cancel && c.field_name.eq_ignore_ascii_case("CancelButton"))
         })
         .take(11)
         .collect();
@@ -598,7 +615,7 @@ pub fn update_ingame_menus_system(
             let w = spec.wide.parse::<f32>().unwrap_or(148.0);
             let h = spec.tall.parse::<f32>().unwrap_or(20.0);
             node.left = Val::Px(scale_x(x, sw));
-            node.top = Val::Px(scale_y(y, sh));
+            node.top = Val::Px(scale_y((y - HEADER_OFFSET_Y).max(12.0), sh));
             node.width = Val::Px(scale_x(w, sw));
             node.height = Val::Px(scale_y(h, sh));
 
@@ -743,7 +760,6 @@ pub fn update_ingame_menus_system(
 pub fn update_ingame_info_panel_system(
     loc: Res<VguiLocalization>,
     cache: Res<VguiMenuResCache>,
-    schemes: Res<VguiSchemes>,
     buy_menu: Res<BuyMenuState>,
     team_class: Res<VguiTeamClassState>,
     active_btns: Res<VguiInGameActiveButtons>,
@@ -752,8 +768,12 @@ pub fn update_ingame_info_panel_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut info_sets: ParamSet<(
         Query<(&mut Visibility, &mut Node, &mut BackgroundColor), With<VguiInGameInfoPanel>>,
-        Query<(&mut ImageNode, &mut Visibility, &mut Node), With<VguiInGameInfoImage>>,
-        Query<&mut Text, (With<VguiInGameInfoTitle>, Without<VguiInGameInfoBody>)>,
+        Query<(&mut Visibility, &mut Node), With<VguiInGameInfoImageFrame>>,
+        Query<&mut ImageNode, With<VguiInGameInfoImage>>,
+        Query<
+            (&mut Text, &mut Visibility),
+            (With<VguiInGameInfoTitle>, Without<VguiInGameInfoBody>),
+        >,
         Query<&mut Text, (With<VguiInGameInfoBody>, Without<VguiInGameInfoTitle>)>,
     )>,
 ) {
@@ -765,9 +785,6 @@ pub fn update_ingame_info_panel_system(
     let (sw, sh) = windows
         .get_single()
         .map_or((1024.0, 768.0), |w| (w.width(), w.height()));
-    let _border_col = schemes
-        .client
-        .color("BorderBright", Color::srgba_u8(188, 112, 0, 128));
 
     for (mut vis, mut node, mut bg) in &mut info_sets.p0() {
         *vis = if show_info {
@@ -777,15 +794,15 @@ pub fn update_ingame_info_panel_system(
         };
         if show_team {
             node.left = Val::Px(scale_x(240.0, sw));
-            node.top = Val::Px(scale_y(116.0, sh));
+            node.top = Val::Px(scale_y(116.0 - HEADER_OFFSET_Y, sh));
             node.width = Val::Px(scale_x(360.0, sw));
             node.height = Val::Px(scale_y(286.0, sh));
             node.padding = UiRect::all(Val::Px(10.0));
             node.border = UiRect::all(Val::Px(1.0));
-            bg.0 = Color::srgba_u8(0, 0, 0, 140);
+            bg.0 = Color::srgba_u8(0, 0, 0, 240);
         } else {
             node.left = Val::Px(scale_x(244.0, sw));
-            node.top = Val::Px(scale_y(116.0, sh));
+            node.top = Val::Px(scale_y(116.0 - HEADER_OFFSET_Y, sh));
             node.width = Val::Px(scale_x(320.0, sw));
             node.height = Val::Px(scale_y(340.0, sh));
             node.padding = UiRect::ZERO;
@@ -798,7 +815,7 @@ pub fn update_ingame_info_panel_system(
     }
 
     if show_team {
-        for (_, mut vis, _) in &mut info_sets.p1() {
+        for (mut vis, _) in &mut info_sets.p1() {
             *vis = Visibility::Hidden;
         }
         let map_name = current_map.as_ref().map_or("", |m| m.map_name.as_str());
@@ -806,12 +823,13 @@ pub fn update_ingame_info_panel_system(
             .as_deref()
             .and_then(|sp| load_map_briefing(map_name, sp))
             .unwrap_or_else(|| format!("{map_name} - Counter-Strike"));
-        for mut t in &mut info_sets.p2() {
+        for (mut t, mut vis) in &mut info_sets.p3() {
             if !t.is_empty() {
                 t.clear();
             }
+            *vis = Visibility::Hidden;
         }
-        for mut t in &mut info_sets.p3() {
+        for mut t in &mut info_sets.p4() {
             if **t != briefing {
                 (**t).clone_from(&briefing);
             }
@@ -829,14 +847,18 @@ pub fn update_ingame_info_panel_system(
         })
         .unwrap_or_default();
     let preview_img = cache.previews.get(&preview_key).cloned();
-    for (mut img_node, mut vis, mut img_rect) in &mut info_sets.p1() {
-        img_rect.width = Val::Px(scale_x(280.0, sw));
-        img_rect.height = Val::Px(scale_y(160.0, sh));
-        if let Some(ref handle) = preview_img {
-            img_node.image = handle.clone();
-            *vis = Visibility::Inherited;
+    for (mut vis, mut frame_node) in &mut info_sets.p1() {
+        frame_node.width = Val::Px(scale_x(300.0, sw));
+        frame_node.height = Val::Px(scale_y(196.0, sh));
+        *vis = if preview_img.is_some() {
+            Visibility::Inherited
         } else {
-            *vis = Visibility::Hidden;
+            Visibility::Hidden
+        };
+    }
+    if let Some(ref handle) = preview_img {
+        for mut img_node in &mut info_sets.p2() {
+            img_node.image = handle.clone();
         }
     }
 
@@ -854,11 +876,15 @@ pub fn update_ingame_info_panel_system(
         let mut idx = 0;
         while idx < labels.len() {
             let s = labels[idx];
-            let resolved = loc.resolve(&s.label_text);
-            if s.field_name.eq_ignore_ascii_case("className") {
-                info_title = resolved.to_string();
+            if s.field_name.eq_ignore_ascii_case("className") || s.label_text.ends_with("_Name") {
+                if !show_class {
+                    info_title = loc.resolve(&s.label_text).to_string();
+                }
                 idx += 1;
-            } else if idx + 1 < labels.len() && labels[idx + 1].ypos == s.ypos {
+                continue;
+            }
+            let resolved = loc.resolve(&s.label_text);
+            if idx + 1 < labels.len() && labels[idx + 1].ypos == s.ypos {
                 let rhs = loc.resolve(&labels[idx + 1].label_text);
                 info_lines.push(format!("{resolved}  {rhs}"));
                 idx += 2;
@@ -871,13 +897,18 @@ pub fn update_ingame_info_panel_system(
         info_lines.push(format!("Price: ${}", active_btns.hovered_cost));
     }
 
-    for mut t in &mut info_sets.p2() {
+    for (mut t, mut vis) in &mut info_sets.p3() {
         if **t != info_title {
             (**t).clone_from(&info_title);
         }
+        *vis = if info_title.is_empty() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
     }
     let body_joined = info_lines.join("\n");
-    for mut t in &mut info_sets.p3() {
+    for mut t in &mut info_sets.p4() {
         if **t != body_joined {
             (**t).clone_from(&body_joined);
         }

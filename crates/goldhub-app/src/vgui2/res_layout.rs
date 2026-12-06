@@ -276,7 +276,7 @@ pub fn parse_res_controls(text: &str) -> Vec<ResControlSpec> {
             zpos: node.get_i32("zpos").unwrap_or(0),
             auto_resize: node.get_i32("autoResize").unwrap_or(0),
             pin_corner: node.get_i32("pinCorner").unwrap_or(0),
-            label_text: node.get_str("labelText").unwrap_or("").to_string(),
+            label_text: node.get_last_str("labelText").unwrap_or("").to_string(),
             text_alignment: node.get_str("textAlignment").unwrap_or("west").to_string(),
             font: node.get_str("font").unwrap_or("Default").to_string(),
             command: node
