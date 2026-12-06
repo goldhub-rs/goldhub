@@ -1337,6 +1337,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                         flex_grow: 1.0,
                         flex_shrink: 1.0,
                         min_height: Val::Px(0.0),
+                        margin: UiRect::vertical(Val::Px(1.0)),
                         position_type: PositionType::Relative,
                         overflow: Overflow::clip(),
                         ..default()
@@ -1415,22 +1416,28 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                     height: Val::Px(24.0),
                     align_items: AlignItems::Center,
                     padding: UiRect::horizontal(Val::Px(8.0)),
-                    overflow: Overflow::clip(),
                     ..default()
                 },
             ))
             .with_children(|inp| {
                 crate::vgui2::spawn_vgui_bevel_borders(inp, border_dark, border_bright);
-                inp.spawn((
-                    HudConsoleInputText,
-                    Text::new(""),
-                    TextFont {
-                        font: font.clone(),
-                        font_size: 12.0,
-                        font_smoothing: bevy::text::FontSmoothing::None,
-                    },
-                    TextColor(text_col),
-                ));
+                inp.spawn(Node {
+                    width: Val::Percent(100.0),
+                    overflow: Overflow::clip(),
+                    ..default()
+                })
+                .with_children(|clip| {
+                    clip.spawn((
+                        HudConsoleInputText,
+                        Text::new(""),
+                        TextFont {
+                            font: font.clone(),
+                            font_size: 12.0,
+                            font_smoothing: bevy::text::FontSmoothing::None,
+                        },
+                        TextColor(text_col),
+                    ));
+                });
             });
 
             row.spawn((
@@ -1490,10 +1497,10 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
             ZIndex(10),
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(4.0),
-                bottom: Val::Px(4.0),
-                width: Val::Px(12.0),
-                height: Val::Px(12.0),
+                right: Val::Px(1.0),
+                bottom: Val::Px(1.0),
+                width: Val::Px(14.0),
+                height: Val::Px(14.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
@@ -1504,8 +1511,8 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 crate::vgui2::VguiResizerIconSlot,
                 ImageNode::default(),
                 Node {
-                    width: Val::Px(12.0),
-                    height: Val::Px(12.0),
+                    width: Val::Px(14.0),
+                    height: Val::Px(14.0),
                     ..default()
                 },
                 Visibility::Hidden,
