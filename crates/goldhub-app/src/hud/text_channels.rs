@@ -1154,6 +1154,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 ..default()
             },
             BackgroundColor(frame_bg),
+            BorderColor(border_bright),
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(40.0),
@@ -1163,6 +1164,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),
                 padding: UiRect::all(Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
                 overflow: Overflow::clip(),
                 ..default()
             },
@@ -1253,13 +1255,14 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
     let history_row = commands
         .spawn((
             BackgroundColor(window_bg),
+            BorderColor(border_dark),
             Node {
                 width: Val::Percent(100.0),
                 flex_grow: 1.0,
                 flex_shrink: 1.0,
                 min_height: Val::Px(0.0),
                 flex_direction: FlexDirection::Row,
-                padding: UiRect::all(Val::Px(1.0)),
+                border: UiRect::all(Val::Px(1.0)),
                 overflow: Overflow::clip(),
                 ..default()
             },
@@ -1409,6 +1412,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
         .with_children(|row| {
             row.spawn((
                 BackgroundColor(window_bg),
+                BorderColor(border_dark),
                 Node {
                     flex_grow: 1.0,
                     flex_shrink: 1.0,
@@ -1416,6 +1420,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                     height: Val::Px(24.0),
                     align_items: AlignItems::Center,
                     padding: UiRect::horizontal(Val::Px(8.0)),
+                    border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
             ))
@@ -1494,11 +1499,11 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
             crate::vgui2::VguiResizeHandle { window: root },
             Button,
             BackgroundColor(Color::NONE),
-            ZIndex(10),
+            ZIndex(20),
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(1.0),
-                bottom: Val::Px(1.0),
+                right: Val::Px(2.0),
+                bottom: Val::Px(2.0),
                 width: Val::Px(14.0),
                 height: Val::Px(14.0),
                 justify_content: JustifyContent::Center,
@@ -1960,6 +1965,7 @@ pub fn update_console_scroll_system(
     clippy::too_many_lines
 )]
 pub fn update_console_and_dev_hud_system(
+    time: Res<Time>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mut dev_mode: ResMut<DeveloperMode>,
     mut console: ResMut<ConsoleOverlayState>,
@@ -1976,7 +1982,6 @@ pub fn update_console_and_dev_hud_system(
     )>,
     loc: Res<CsLocalizationResource>,
     mut root_q: Query<(&mut Visibility, &Node), (With<HudConsoleRoot>, Without<HudDeveloperText>)>,
-    mut dev_q: Query<(&mut Text, &mut Visibility), With<HudDeveloperText>>,
     mut body_q: Query<
         &mut Text,
         (
@@ -2168,7 +2173,12 @@ pub fn update_console_and_dev_hud_system(
             }
         }
         // `ConsoleEntry` does NOT contain `] ` prefix inside the input box (`GameConsoleDialog.cpp:582`)
-        let prompt = format!("{}_", console.input);
+        let cursor = if ((time.elapsed_secs() * 2.0) as u32).is_multiple_of(2) {
+            "|"
+        } else {
+            ""
+        };
+        let prompt = format!("{}{}", console.input, cursor);
         for mut txt in &mut input_q {
             if **txt != prompt {
                 (**txt).clone_from(&prompt);
@@ -2197,12 +2207,6 @@ pub fn update_console_and_dev_hud_system(
             if **txt != hint {
                 (**txt).clone_from(&hint);
             }
-        }
-    }
-
-    for (_txt, mut vis) in &mut dev_q {
-        if *vis != Visibility::Hidden {
-            *vis = Visibility::Hidden;
         }
     }
 }
