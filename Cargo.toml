@@ -96,9 +96,12 @@ assert_is_empty = "allow"
 doc_lazy_continuation = "allow"
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = 1
 panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 1
 
 [profile.release]
 opt-level = 3

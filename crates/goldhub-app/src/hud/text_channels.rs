@@ -1869,13 +1869,18 @@ pub fn update_console_scroll_system(
     mut up_q: Query<(&Interaction, &mut HudConsoleScrollUpBtn)>,
     mut down_q: Query<(&Interaction, &mut HudConsoleScrollDownBtn)>,
     mut thumb_q: Query<
-        (&Interaction, &mut HudConsoleScrollThumb, &mut Node),
+        (
+            &Interaction,
+            &mut HudConsoleScrollThumb,
+            &mut Node,
+            &mut Visibility,
+        ),
         Without<HudConsoleScrollTrack>,
     >,
 ) {
     if !console.open {
         wheel_events.clear();
-        for (_, mut thumb, _) in &mut thumb_q {
+        for (_, mut thumb, _, _) in &mut thumb_q {
             thumb.dragging = false;
         }
         return;
@@ -1926,7 +1931,17 @@ pub fn update_console_scroll_system(
         .and_then(Window::cursor_position)
         .map(|p| p.y);
 
-    for (interaction, mut thumb, mut node) in &mut thumb_q {
+    for (interaction, mut thumb, mut node, mut vis) in &mut thumb_q {
+        if total <= vis_lines {
+            thumb.dragging = false;
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            continue;
+        }
+        if *vis != Visibility::Inherited {
+            *vis = Visibility::Inherited;
+        }
         if !mouse.pressed(MouseButton::Left) {
             thumb.dragging = false;
         } else if *interaction == Interaction::Pressed
