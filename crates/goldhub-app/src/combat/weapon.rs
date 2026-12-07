@@ -594,6 +594,14 @@ fn commit_weapon_slot_switch(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct WeaponMenuBlockers<'w> {
+    console: Option<Res<'w, crate::hud::text_channels::ConsoleOverlayState>>,
+    buy_menu: Option<Res<'w, crate::combat::BuyMenuState>>,
+    team_menu: Option<Res<'w, crate::vgui2::VguiTeamClassState>>,
+    game_menu: Option<Res<'w, crate::vgui2::VguiGameMenuState>>,
+}
+
 /// Switches active weapon via CS 1.6 `hud_fastswitch` (`F7` toggle, default `0` menu with LMB/Enter
 /// confirm and no timeout), `KeyQ` (`lastinv`), mouse wheel, and syncs C4 membership on team switch.
 #[allow(
@@ -620,12 +628,17 @@ pub fn weapon_switch_system(
         Option<&mut PlayerController>,
     )>,
     mut vm_query: Query<(Entity, &mut StudioAnimatedModel), With<ViewModelWeapon>>,
-    console: Option<Res<crate::hud::text_channels::ConsoleOverlayState>>,
-    buy_menu: Option<Res<crate::combat::BuyMenuState>>,
+    blockers: WeaponMenuBlockers,
 ) {
-    let console_open = console.as_ref().is_some_and(|c| c.open);
-    let buy_menu_open = buy_menu.as_ref().is_some_and(|m| m.is_open());
-    if console_open || buy_menu_open {
+    let console_open = blockers.console.as_ref().is_some_and(|c| c.open);
+    let buy_menu_open = blockers.buy_menu.as_ref().is_some_and(|m| m.is_open());
+    let team_menu_open = blockers
+        .team_menu
+        .as_ref()
+        .is_some_and(|t| **t != crate::vgui2::VguiTeamClassState::Closed);
+    let game_menu_open = blockers.game_menu.as_ref().is_some_and(|g| g.open);
+    if console_open || buy_menu_open || team_menu_open || game_menu_open {
+        mouse_wheel.clear();
         return;
     }
     let mut wheel_delta = 0.0f32;
@@ -4343,7 +4356,7 @@ pub fn weapon_fire_and_reload_system(
         if state.burst_timer <= 0.0 {
             state.burst_shots_remaining -= 1;
             let is_famas = state.id == WeaponId::Famas;
-            state.burst_timer = if is_famas { 0.05 } else { 0.1 };
+            state.burst_timer = 0.05;
             let burst_spread = if is_famas { 0.03 } else { 0.05 };
             if state.clip > 0 {
                 state.clip -= 1;

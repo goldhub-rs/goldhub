@@ -5,8 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use goldhub_formats::codecs::AssetDecoder;
 use goldhub_formats::codecs::legacy::{QFontData, TYP_QFONT, Wad3Decoder};
 use goldhub_game_cstrike::{
@@ -22,7 +20,7 @@ use crate::studio::world_entity::{HostageEntity, HostageState};
 
 const MAX_CONSOLE_LINES: usize = 64;
 const MAX_CHAT_LINES: usize = 5;
-const MAX_NOTIFY_LINES: usize = 4;
+const MAX_NOTIFY_LINES: usize = 1;
 
 /// GoldSrc engine text channels matching `HUD_PRINT*` (`const.h` / `CHudTextMessage`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,12 +336,17 @@ pub fn load_hud_fonts(
 #[derive(Resource, Debug, Clone, Copy, Default)]
 pub struct DeveloperMode(pub bool);
 
-/// State of the interactive CS 1.6 `~` console drawer (`HUD_PRINTCONSOLE`).
+/// State of the interactive CS 1.6 `~` console dialog (`CGameConsoleDialog` parity).
 #[derive(Resource, Debug, Clone)]
 pub struct ConsoleOverlayState {
     pub open: bool,
     pub input: String,
     pub lines: VecDeque<String>,
+    pub history: Vec<String>,
+    pub history_cursor: Option<usize>,
+    pub submit_requested: bool,
+    pub scroll_offset: usize,
+    pub visible_lines: usize,
 }
 
 impl Default for ConsoleOverlayState {
@@ -355,6 +358,11 @@ impl Default for ConsoleOverlayState {
             open: false,
             input: String::new(),
             lines,
+            history: Vec::new(),
+            history_cursor: None,
+            submit_requested: false,
+            scroll_offset: 0,
+            visible_lines: 18,
         }
     }
 }
@@ -498,6 +506,32 @@ pub struct HudConsoleBodyText;
 
 #[derive(Component)]
 pub struct HudConsoleInputText;
+
+#[derive(Component)]
+pub struct HudConsoleCompletionText;
+
+#[derive(Component)]
+pub struct HudConsoleTitleText;
+
+#[derive(Component)]
+pub struct HudConsoleScrollTrack;
+
+#[derive(Component, Default)]
+pub struct HudConsoleScrollThumb {
+    pub dragging: bool,
+    pub drag_start_y: f32,
+    pub drag_start_offset: usize,
+}
+
+#[derive(Component, Default)]
+pub struct HudConsoleScrollUpBtn {
+    pub was_pressed: bool,
+}
+
+#[derive(Component, Default)]
+pub struct HudConsoleScrollDownBtn {
+    pub was_pressed: bool,
+}
 
 #[derive(Component)]
 pub struct HudBuyMenuRoot;
@@ -921,12 +955,12 @@ pub fn spawn_text_channel_nodes(commands: &mut Commands, font_res: &HudFontResou
             }
         });
 
-    // 2. `HUD_PRINTNOTIFY` top-left (8, 2) developer notify lines (`QFONT` bitmap for ASCII, EngineFont fallback)
+    // 2. `HUD_PRINTNOTIFY` top-left right of the radar (`EngineFont` regular text, `Con_DrawNotify`)
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(2.0),
-            left: Val::Px(8.0),
+            top: Val::Px(8.0),
+            left: Val::Px(144.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(2.0),
             ..default()
@@ -1098,47 +1132,406 @@ fn spawn_tutor_overlay(commands: &mut Commands, engine_font: Handle<Font>) {
         });
 }
 
+#[allow(clippy::too_many_lines)]
 fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
-    commands
+    // Exact TrackerScheme.res & nextclient CGameConsoleDialog metrics:
+    // Bounds: (40, 40, 560, 400), minimum 100x100, inset=8, topHeight=28, entryHeight=24, submitWide=64
+    let frame_bg = Color::srgba_u8(76, 88, 68, 255); // ControlBG
+    let window_bg = Color::srgba_u8(62, 70, 55, 255); // WindowBG
+    let track_bg = Color::srgba_u8(54, 62, 48, 255); // Darker scrollbar track so thumb & arrows stand out
+    let border_bright = Color::srgba_u8(136, 145, 128, 255); // BorderBright
+    let border_dark = Color::srgba_u8(40, 46, 34, 255); // BorderDark
+    let text_col = Color::srgba_u8(216, 216, 216, 255); // OffWhite / Console.TextColor
+    let title_col = Color::srgba_u8(255, 255, 255, 255); // TitleText
+    let gold_col = Color::srgba_u8(196, 181, 80, 255); // BrightControlText
+
+    let root = commands
         .spawn((
             HudConsoleRoot,
-            BackgroundColor(Color::srgba(0.05, 0.06, 0.07, 0.88)),
+            crate::vgui2::VguiWindowKind::Console,
+            crate::vgui2::VguiDraggableWindow {
+                min_size: Vec2::new(260.0, 180.0),
+                ..default()
+            },
+            BackgroundColor(frame_bg),
+            BorderColor(border_bright),
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(0.0),
-                left: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Percent(50.0),
+                top: Val::Px(40.0),
+                left: Val::Px(40.0),
+                width: Val::Px(560.0),
+                height: Val::Px(400.0),
                 flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::SpaceBetween,
-                padding: UiRect::all(Val::Px(12.0)),
+                row_gap: Val::Px(6.0),
+                padding: UiRect::all(Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                overflow: Overflow::clip(),
                 ..default()
             },
             GlobalZIndex(90),
             Visibility::Hidden,
         ))
-        .with_children(|console| {
-            console.spawn((
-                HudConsoleBodyText,
-                Text::new(""),
-                TextFont {
-                    font: font.clone(),
-                    font_size: 11.0,
-                    font_smoothing: bevy::text::FontSmoothing::None,
+        .with_children(|win| {
+            crate::vgui2::spawn_vgui_bevel_borders(win, border_bright, border_dark);
+        })
+        .id();
+
+    let title_bar = commands
+        .spawn((
+            crate::vgui2::VguiTitleBar { window: root },
+            Button,
+            BackgroundColor(Color::NONE),
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(22.0),
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                padding: UiRect::left(Val::Px(4.0)),
+                ..default()
+            },
+        ))
+        .with_children(|bar| {
+            bar.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(6.0),
+                ..default()
+            })
+            .with_children(|left| {
+                left.spawn((
+                    crate::vgui2::VguiSteamIconSlot,
+                    ImageNode::default(),
+                    Node {
+                        width: Val::Px(16.0),
+                        height: Val::Px(16.0),
+                        ..default()
+                    },
+                    Visibility::Hidden,
+                ));
+                left.spawn((
+                    HudConsoleTitleText,
+                    Text::new("Консоль"),
+                    TextFont {
+                        font: font.clone(),
+                        font_size: 13.0,
+                        font_smoothing: bevy::text::FontSmoothing::None,
+                    },
+                    TextColor(title_col),
+                ));
+            });
+            bar.spawn((
+                crate::vgui2::VguiCloseButton {
+                    window: root,
+                    kind: crate::vgui2::VguiWindowKind::Console,
                 },
-                TextColor(Color::srgba(0.94, 0.71, 0.09, 1.0)),
-            ));
-            console.spawn((
-                HudConsoleInputText,
-                Text::new("] "),
-                TextFont {
-                    font,
-                    font_size: 11.5,
-                    font_smoothing: bevy::text::FontSmoothing::None,
+                Button,
+                BackgroundColor(frame_bg),
+                Node {
+                    width: Val::Px(18.0),
+                    height: Val::Px(18.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
                 },
-                TextColor(Color::srgba(0.94, 0.71, 0.09, 1.0)),
+            ))
+            .with_children(|btn| {
+                crate::vgui2::spawn_vgui_bevel_borders(btn, border_bright, border_dark);
+                btn.spawn((
+                    crate::vgui2::VguiCloseIconSlot,
+                    ImageNode::default(),
+                    Node {
+                        width: Val::Px(14.0),
+                        height: Val::Px(14.0),
+                        ..default()
+                    },
+                    Visibility::Hidden,
+                ));
+            });
+        })
+        .id();
+
+    // ConsoleHistory (`RichText`) + 17px right ScrollBar (`TrackerScheme`: ScrollBar.Wide = 17)
+    let history_row = commands
+        .spawn((
+            BackgroundColor(window_bg),
+            BorderColor(border_dark),
+            Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_shrink: 1.0,
+                min_height: Val::Px(0.0),
+                flex_direction: FlexDirection::Row,
+                border: UiRect::all(Val::Px(1.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+        ))
+        .with_children(|row| {
+            crate::vgui2::spawn_vgui_bevel_borders(row, border_dark, border_bright);
+            row.spawn(Node {
+                flex_grow: 1.0,
+                flex_shrink: 1.0,
+                min_width: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                height: Val::Percent(100.0),
+                padding: UiRect::all(Val::Px(6.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            })
+            .with_children(|body| {
+                body.spawn((
+                    HudConsoleBodyText,
+                    Text::new(""),
+                    TextFont {
+                        font: font.clone(),
+                        font_size: 12.0,
+                        font_smoothing: bevy::text::FontSmoothing::None,
+                    },
+                    TextColor(text_col),
+                ));
+            });
+
+            // Scrollbar track (`wide = 17px`)
+            row.spawn((
+                BackgroundColor(track_bg),
+                BorderColor(border_dark),
+                Node {
+                    width: Val::Px(17.0),
+                    flex_shrink: 0.0,
+                    height: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::SpaceBetween,
+                    border: UiRect::left(Val::Px(1.0)),
+                    ..default()
+                },
+            ))
+            .with_children(|sb| {
+                sb.spawn((
+                    HudConsoleScrollUpBtn::default(),
+                    Button,
+                    BackgroundColor(frame_bg),
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(16.0),
+                        flex_shrink: 0.0,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                ))
+                .with_children(|btn| {
+                    crate::vgui2::spawn_vgui_bevel_borders(btn, border_bright, border_dark);
+                    btn.spawn((
+                        crate::vgui2::VguiUpIconSlot,
+                        ImageNode::default(),
+                        Node {
+                            width: Val::Px(9.0),
+                            height: Val::Px(6.0),
+                            ..default()
+                        },
+                        Visibility::Hidden,
+                    ));
+                });
+                sb.spawn((
+                    HudConsoleScrollTrack,
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        min_height: Val::Px(0.0),
+                        margin: UiRect::vertical(Val::Px(1.0)),
+                        position_type: PositionType::Relative,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                ))
+                .with_children(|track| {
+                    track
+                        .spawn((
+                            HudConsoleScrollThumb::default(),
+                            Button,
+                            BackgroundColor(frame_bg),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Percent(0.0),
+                                width: Val::Percent(100.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|thumb| {
+                            crate::vgui2::spawn_vgui_bevel_borders(
+                                thumb,
+                                border_bright,
+                                border_dark,
+                            );
+                        });
+                });
+                sb.spawn((
+                    HudConsoleScrollDownBtn::default(),
+                    Button,
+                    BackgroundColor(frame_bg),
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(16.0),
+                        flex_shrink: 0.0,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                ))
+                .with_children(|btn| {
+                    crate::vgui2::spawn_vgui_bevel_borders(btn, border_bright, border_dark);
+                    btn.spawn((
+                        crate::vgui2::VguiDownIconSlot,
+                        ImageNode::default(),
+                        Node {
+                            width: Val::Px(9.0),
+                            height: Val::Px(6.0),
+                            ..default()
+                        },
+                        Visibility::Hidden,
+                    ));
+                });
+            });
+        })
+        .id();
+
+    let bottom_row = commands
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            height: Val::Px(24.0),
+            flex_shrink: 0.0,
+            flex_direction: FlexDirection::Row,
+            column_gap: Val::Px(8.0),
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn((
+                BackgroundColor(window_bg),
+                BorderColor(border_dark),
+                Node {
+                    flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_width: Val::Px(0.0),
+                    height: Val::Px(24.0),
+                    align_items: AlignItems::Center,
+                    padding: UiRect::horizontal(Val::Px(8.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+            ))
+            .with_children(|inp| {
+                crate::vgui2::spawn_vgui_bevel_borders(inp, border_dark, border_bright);
+                inp.spawn(Node {
+                    width: Val::Percent(100.0),
+                    overflow: Overflow::clip(),
+                    ..default()
+                })
+                .with_children(|clip| {
+                    clip.spawn((
+                        HudConsoleInputText,
+                        Text::new(""),
+                        TextFont {
+                            font: font.clone(),
+                            font_size: 12.0,
+                            font_smoothing: bevy::text::FontSmoothing::None,
+                        },
+                        TextColor(text_col),
+                    ));
+                });
+            });
+
+            row.spawn((
+                crate::vgui2::VguiConsoleSubmitButton,
+                Button,
+                BackgroundColor(frame_bg),
+                Node {
+                    width: Val::Px(78.0),
+                    min_width: Val::Px(78.0),
+                    flex_shrink: 0.0,
+                    height: Val::Px(24.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+            ))
+            .with_children(|btn| {
+                crate::vgui2::spawn_vgui_bevel_borders(btn, border_bright, border_dark);
+                btn.spawn((
+                    Text::new("Отправить"),
+                    TextFont {
+                        font: font.clone(),
+                        font_size: 12.0,
+                        font_smoothing: bevy::text::FontSmoothing::None,
+                    },
+                    TextColor(Color::WHITE),
+                ));
+            });
+        })
+        .id();
+
+    // Autocomplete hint bar (hidden when empty) + borderless resizer triangle overlaid on bottom-right corner
+    let completion_row = commands
+        .spawn((
+            HudConsoleCompletionText,
+            Text::new(""),
+            TextFont {
+                font,
+                font_size: 11.0,
+                font_smoothing: bevy::text::FontSmoothing::None,
+            },
+            TextColor(gold_col),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(8.0),
+                bottom: Val::Px(-18.0),
+                ..default()
+            },
+        ))
+        .id();
+
+    let resize_grip = commands
+        .spawn((
+            crate::vgui2::VguiResizeHandle { window: root },
+            Button,
+            BackgroundColor(Color::NONE),
+            ZIndex(20),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(2.0),
+                bottom: Val::Px(2.0),
+                width: Val::Px(14.0),
+                height: Val::Px(14.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_children(|grip| {
+            grip.spawn((
+                crate::vgui2::VguiResizerIconSlot,
+                ImageNode::default(),
+                Node {
+                    width: Val::Px(14.0),
+                    height: Val::Px(14.0),
+                    ..default()
+                },
+                Visibility::Hidden,
             ));
-        });
+        })
+        .id();
+
+    commands.entity(root).add_children(&[
+        title_bar,
+        history_row,
+        bottom_row,
+        completion_row,
+        resize_grip,
+    ]);
 }
 
 /// Dispatches `HudPrintEvent` messages into localized Center, Talk, Notify (`QFONT`), and Console feeds.
@@ -1153,11 +1546,9 @@ pub fn process_hud_print_events_system(
     loc: Res<CsLocalizationResource>,
     mut feed: ResMut<HudFeedState>,
     mut console: ResMut<ConsoleOverlayState>,
-    dev_mode: Option<Res<DeveloperMode>>,
     windows: Query<&Window>,
     mut player_query: Query<&mut PlayerController>,
     mut images: ResMut<Assets<Image>>,
-    font_res: Res<HudFontResources>,
     mut talk_q: Query<(&HudTalkLine, &mut TextFont, &mut Visibility)>,
     mut talk_shadow_q: Query<
         (
@@ -1191,7 +1582,7 @@ pub fn process_hud_print_events_system(
     >,
 ) {
     let dt = time.delta_secs();
-    let (win_w, win_h) = windows
+    let (_, win_h) = windows
         .get_single()
         .map_or((1024.0, 768.0), |w| (w.width(), w.height()));
     let talk_size = HudFontResources::engine_em_size_for_height(win_h);
@@ -1297,14 +1688,11 @@ pub fn process_hud_print_events_system(
         }
     }
 
-    // GoldSrc console.c:2218: Con_DrawNotify only displays when console drawer is closed & developer > 0
-    let show_notify = !console.open && dev_mode.as_ref().is_some_and(|d| d.0);
+    // GoldSrc `Con_DrawNotify` displays `HUD_PRINTNOTIFY` whenever the console drawer is closed.
+    let show_notify = !console.open;
 
     for (slot, mut txt, mut vis) in &mut notify_text_q {
-        if show_notify
-            && let Some((msg, _)) = feed.notify.get(slot.0)
-            && !msg.is_ascii()
-        {
+        if show_notify && let Some((msg, _)) = feed.notify.get(slot.0) {
             (**txt).clone_from(msg);
             *vis = Visibility::Inherited;
         } else {
@@ -1313,61 +1701,15 @@ pub fn process_hud_print_events_system(
     }
 
     for (mut slot, mut img_node, mut ui_node, mut vis) in &mut notify_bmp_q {
-        let current_msg = if show_notify {
-            feed.notify.get(slot.slot).map(|(msg, _)| msg.as_str())
-        } else {
-            None
-        };
-        if current_msg.is_none() || !current_msg.is_some_and(str::is_ascii) {
-            if slot.last_text.is_some() {
-                if img_node.image != Handle::default() {
-                    images.remove(&img_node.image);
-                    img_node.image = Handle::default();
-                }
-                slot.last_text = None;
+        if slot.last_text.is_some() {
+            if img_node.image != Handle::default() {
+                images.remove(&img_node.image);
+                img_node.image = Handle::default();
             }
-            ui_node.display = Display::None;
-            *vis = Visibility::Hidden;
-            continue;
-        }
-
-        let msg = current_msg.unwrap();
-        if slot.last_text.as_deref() == Some(msg) {
-            ui_node.display = Display::Flex;
-            *vis = Visibility::Inherited;
-            continue;
-        }
-
-        if img_node.image != Handle::default() {
-            images.remove(&img_node.image);
-        }
-
-        if let Some((rgba, w, h)) =
-            font_res.render_qfont_ascii_rgba_for_width(msg, [240, 180, 24], win_w)
-        {
-            let img = Image::new(
-                Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                TextureDimension::D2,
-                rgba,
-                TextureFormat::Rgba8UnormSrgb,
-                RenderAssetUsages::default(),
-            );
-            img_node.image = images.add(img);
-            ui_node.display = Display::Flex;
-            ui_node.width = Val::Px(w as f32);
-            ui_node.height = Val::Px(h as f32);
-            *vis = Visibility::Inherited;
-            slot.last_text = Some(msg.to_string());
-        } else {
-            img_node.image = Handle::default();
-            ui_node.display = Display::None;
-            *vis = Visibility::Hidden;
             slot.last_text = None;
         }
+        ui_node.display = Display::None;
+        *vis = Visibility::Hidden;
     }
 }
 
@@ -1512,15 +1854,118 @@ fn push_console_line(console: &mut ConsoleOverlayState, line: &str) {
         }
         console.lines.push_back(sub.to_string());
     }
+    console.scroll_offset = 0;
 }
 
 /// Handles `~` (`Backquote`) console toggle & commands, plus `F8` `developer 1` HUD telemetry.
+/// Updates console buffer mouse-wheel scrolling, LMB thumb dragging, arrow buttons, and thumb geometry.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_console_scroll_system(
+    mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut wheel_events: EventReader<bevy::input::mouse::MouseWheel>,
+    mut console: ResMut<ConsoleOverlayState>,
+    track_q: Query<&ComputedNode, With<HudConsoleScrollTrack>>,
+    mut up_q: Query<(&Interaction, &mut HudConsoleScrollUpBtn)>,
+    mut down_q: Query<(&Interaction, &mut HudConsoleScrollDownBtn)>,
+    mut thumb_q: Query<
+        (&Interaction, &mut HudConsoleScrollThumb, &mut Node),
+        Without<HudConsoleScrollTrack>,
+    >,
+) {
+    if !console.open {
+        wheel_events.clear();
+        for (_, mut thumb, _) in &mut thumb_q {
+            thumb.dragging = false;
+        }
+        return;
+    }
+    let vis_lines = console.visible_lines.max(1);
+    let total = console.lines.len();
+    let max_scroll = total.saturating_sub(vis_lines);
+
+    for ev in wheel_events.read() {
+        if ev.y > 0.0 {
+            console.scroll_offset = (console.scroll_offset + 3).min(max_scroll);
+        } else if ev.y < 0.0 {
+            console.scroll_offset = console.scroll_offset.saturating_sub(3);
+        }
+    }
+
+    for (interaction, mut btn) in &mut up_q {
+        if *interaction == Interaction::Pressed {
+            if !btn.was_pressed {
+                btn.was_pressed = true;
+                console.scroll_offset = (console.scroll_offset + 1).min(max_scroll);
+            }
+        } else {
+            btn.was_pressed = false;
+        }
+    }
+    for (interaction, mut btn) in &mut down_q {
+        if *interaction == Interaction::Pressed {
+            if !btn.was_pressed {
+                btn.was_pressed = true;
+                console.scroll_offset = console.scroll_offset.saturating_sub(1);
+            }
+        } else {
+            btn.was_pressed = false;
+        }
+    }
+
+    let thumb_pct = if total <= vis_lines {
+        100.0
+    } else {
+        (vis_lines as f32 / total as f32 * 100.0).clamp(12.0, 100.0)
+    };
+    let track_h = track_q.get_single().map_or(200.0, |c| c.size().y.max(20.0));
+    let free_px = (track_h * (1.0 - thumb_pct / 100.0)).max(1.0);
+    let cursor_y = windows
+        .get_single()
+        .ok()
+        .and_then(Window::cursor_position)
+        .map(|p| p.y);
+
+    for (interaction, mut thumb, mut node) in &mut thumb_q {
+        if !mouse.pressed(MouseButton::Left) {
+            thumb.dragging = false;
+        } else if *interaction == Interaction::Pressed
+            && !thumb.dragging
+            && let Some(cy) = cursor_y
+        {
+            thumb.dragging = true;
+            thumb.drag_start_y = cy;
+            thumb.drag_start_offset = console.scroll_offset;
+        }
+        if thumb.dragging
+            && let Some(cy) = cursor_y
+            && max_scroll > 0
+        {
+            let dy = cy - thumb.drag_start_y;
+            let delta_lines = ((-dy / free_px) * max_scroll as f32).round() as isize;
+            console.scroll_offset = thumb
+                .drag_start_offset
+                .saturating_add_signed(delta_lines)
+                .min(max_scroll);
+        }
+        console.scroll_offset = console.scroll_offset.min(max_scroll);
+        let top_pct = if max_scroll == 0 {
+            0.0
+        } else {
+            ((max_scroll - console.scroll_offset) as f32 / max_scroll as f32) * (100.0 - thumb_pct)
+        };
+        node.height = Val::Percent(thumb_pct);
+        node.top = Val::Percent(top_pct);
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     clippy::type_complexity,
     clippy::too_many_lines
 )]
 pub fn update_console_and_dev_hud_system(
+    time: Res<Time>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mut dev_mode: ResMut<DeveloperMode>,
     mut console: ResMut<ConsoleOverlayState>,
@@ -1536,8 +1981,7 @@ pub fn update_console_and_dev_hud_system(
         Option<&ActiveWeaponState>,
     )>,
     loc: Res<CsLocalizationResource>,
-    mut root_q: Query<&mut Visibility, (With<HudConsoleRoot>, Without<HudDeveloperText>)>,
-    mut dev_q: Query<(&mut Text, &mut Visibility), With<HudDeveloperText>>,
+    mut root_q: Query<(&mut Visibility, &Node), (With<HudConsoleRoot>, Without<HudDeveloperText>)>,
     mut body_q: Query<
         &mut Text,
         (
@@ -1552,6 +1996,16 @@ pub fn update_console_and_dev_hud_system(
             With<HudConsoleInputText>,
             Without<HudDeveloperText>,
             Without<HudConsoleBodyText>,
+            Without<HudConsoleCompletionText>,
+        ),
+    >,
+    mut completion_q: Query<
+        &mut Text,
+        (
+            With<HudConsoleCompletionText>,
+            Without<HudDeveloperText>,
+            Without<HudConsoleBodyText>,
+            Without<HudConsoleInputText>,
         ),
     >,
 ) {
@@ -1577,57 +2031,139 @@ pub fn update_console_and_dev_hud_system(
     }
 
     if console.open {
+        let mut trigger_submit = console.submit_requested;
+        console.submit_requested = false;
         for key in keyboard.get_just_pressed() {
             match key {
                 KeyCode::Backspace => {
                     console.input.pop();
+                    console.history_cursor = None;
+                }
+                KeyCode::ArrowUp => {
+                    if !console.history.is_empty() {
+                        let next_idx = match console.history_cursor {
+                            None => console.history.len() - 1,
+                            Some(i) => i.saturating_sub(1),
+                        };
+                        console.history_cursor = Some(next_idx);
+                        let cmd = console.history[next_idx].clone();
+                        console.input = cmd;
+                    }
+                }
+                KeyCode::ArrowDown => {
+                    if let Some(i) = console.history_cursor {
+                        if i + 1 < console.history.len() {
+                            let next_idx = i + 1;
+                            console.history_cursor = Some(next_idx);
+                            let cmd = console.history[next_idx].clone();
+                            console.input = cmd;
+                        } else {
+                            console.history_cursor = None;
+                            console.input.clear();
+                        }
+                    }
+                }
+                KeyCode::Tab => {
+                    let prefix = console.input.trim();
+                    if !prefix.is_empty() && !prefix.contains(' ') {
+                        let builtins = [
+                            "clear",
+                            "developer",
+                            "kill",
+                            "noclip",
+                            "god",
+                            "sv_cheats",
+                            "sv_gravity",
+                            "restart",
+                            "quit",
+                        ];
+                        let mut matches: Vec<String> = builtins
+                            .iter()
+                            .filter(|c| c.starts_with(prefix))
+                            .map(|s| (*s).to_string())
+                            .collect();
+                        if let Some(ref cvars) = cvars_opt {
+                            for entry in cvars.matching(prefix) {
+                                if !matches.iter().any(|m| m.eq_ignore_ascii_case(&entry.name)) {
+                                    matches.push(entry.name.clone());
+                                }
+                            }
+                        }
+                        if let Some(first) = matches.first() {
+                            console.input = format!("{first} ");
+                        }
+                    }
                 }
                 KeyCode::Enter => {
-                    let cmd = console.input.trim().to_string();
-                    console.input.clear();
-                    if !cmd.is_empty() {
-                        push_console_line(&mut console, &format!("] {cmd}"));
-                        let player_opt = player_query.get_single_mut().ok().map(|(p, inv, _)| {
-                            (p.into_inner(), inv.map(bevy::prelude::Mut::into_inner))
-                        });
-                        execute_console_command(
-                            &cmd,
-                            &mut dev_mode,
-                            &mut console,
-                            cvars_opt.as_deref_mut(),
-                            search_paths.as_deref(),
-                            &mut rules_state,
-                            &mut reset_events,
-                            &mut print_events,
-                            &mut hud_msg_events,
-                            player_opt,
-                            &loc,
-                        );
-                    }
+                    trigger_submit = true;
                 }
                 other => {
                     if let Some(ch) = console_key_char(*other) {
                         console.input.push(ch);
+                        console.history_cursor = None;
                     }
                 }
             }
         }
+        if trigger_submit {
+            let cmd = console.input.trim().to_string();
+            console.input.clear();
+            console.history_cursor = None;
+            if cmd.is_empty() {
+                push_console_line(&mut console, "] ");
+            } else {
+                if console.history.last().is_none_or(|prev| prev != &cmd) {
+                    console.history.push(cmd.clone());
+                    if console.history.len() > 100 {
+                        console.history.remove(0);
+                    }
+                }
+                push_console_line(&mut console, &format!("] {cmd}"));
+                let player_opt = player_query
+                    .get_single_mut()
+                    .ok()
+                    .map(|(p, inv, _)| (p.into_inner(), inv.map(bevy::prelude::Mut::into_inner)));
+                execute_console_command(
+                    &cmd,
+                    &mut dev_mode,
+                    &mut console,
+                    cvars_opt.as_deref_mut(),
+                    search_paths.as_deref(),
+                    &mut rules_state,
+                    &mut reset_events,
+                    &mut print_events,
+                    &mut hud_msg_events,
+                    player_opt,
+                    &loc,
+                );
+            }
+        }
     }
 
-    for mut vis in &mut root_q {
+    let mut vis_lines = 18_usize;
+    for (mut vis, node) in &mut root_q {
         *vis = if console.open {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+        if let Val::Px(h) = node.height {
+            vis_lines = ((h - 90.0) / 14.5).floor().max(1.0) as usize;
+        }
     }
+    console.visible_lines = vis_lines;
 
     if console.open {
-        let start = console.lines.len().saturating_sub(14);
+        let total = console.lines.len();
+        let max_scroll = total.saturating_sub(vis_lines);
+        let scroll_offset = console.scroll_offset.min(max_scroll);
+        let end = total.saturating_sub(scroll_offset);
+        let start = end.saturating_sub(vis_lines);
         let joined: String = console
             .lines
             .iter()
             .skip(start)
+            .take(end.saturating_sub(start))
             .cloned()
             .collect::<Vec<_>>()
             .join("\n");
@@ -1636,41 +2172,41 @@ pub fn update_console_and_dev_hud_system(
                 (**txt).clone_from(&joined);
             }
         }
-        let prompt = format!("] {}_", console.input);
+        // `ConsoleEntry` does NOT contain `] ` prefix inside the input box (`GameConsoleDialog.cpp:582`)
+        let cursor = if ((time.elapsed_secs() * 2.0) as u32).is_multiple_of(2) {
+            "|"
+        } else {
+            ""
+        };
+        let prompt = format!("{}{}", console.input, cursor);
         for mut txt in &mut input_q {
             if **txt != prompt {
                 (**txt).clone_from(&prompt);
             }
         }
-    }
-
-    for (mut txt, mut vis) in &mut dev_q {
-        if dev_mode.0 {
-            if let Ok((player, _, weapon)) = player_query.get_single() {
-                let ori = player.sim.current.origin;
-                let w_name = weapon.map_or("Knife", |w| crate::combat::get_weapon_def(w.id).name);
-                let formatted = format!(
-                    "dev 1 | {:?} {:?} t:{:.1} | T:{} CT:{} | {} (${}) | ({:.0},{:.0},{:.0})",
-                    rules_state.rules.map_flags.primary_kind(),
-                    rules_state.rules.state,
-                    rules_state.rules.round_timer.max(0.0),
-                    rules_state.rules.t_score,
-                    rules_state.rules.ct_score,
-                    w_name,
-                    player.money,
-                    ori[0],
-                    ori[1],
-                    ori[2],
-                );
-                if **txt != formatted {
-                    **txt = formatted;
+        let hint = {
+            let prefix = console.input.trim();
+            if prefix.is_empty() || prefix.contains(' ') {
+                String::new()
+            } else if let Some(ref cvars) = cvars_opt {
+                let mut m: Vec<String> = cvars
+                    .matching(prefix)
+                    .into_iter()
+                    .take(6)
+                    .map(|e| format!("{} \"{}\"", e.name, e.string_value))
+                    .collect();
+                if m.len() == 6 {
+                    m.push("...".to_string());
                 }
+                m.join("   ")
+            } else {
+                String::new()
             }
-            if *vis != Visibility::Inherited {
-                *vis = Visibility::Inherited;
+        };
+        for mut txt in &mut completion_q {
+            if **txt != hint {
+                (**txt).clone_from(&hint);
             }
-        } else if *vis != Visibility::Hidden {
-            *vis = Visibility::Hidden;
         }
     }
 }
@@ -2180,6 +2716,7 @@ pub fn update_buy_menu_system(
     mut pickup_events: EventWriter<super::ItemPickupEvent>,
     mut blink_acct: ResMut<super::HudBlinkAcct>,
     loc: Res<CsLocalizationResource>,
+    mut vgui_buy_opt: Option<ResMut<crate::vgui2::VguiInGameActiveButtons>>,
 ) {
     if console.open {
         if buy_menu.is_open() {
@@ -2287,8 +2824,14 @@ pub fn update_buy_menu_system(
                 None
             };
 
-            if let Some(digit) = pressed_digit {
-                let action = buy_menu.handle_key(digit, player.team);
+            let clicked_item = vgui_buy_opt
+                .as_mut()
+                .and_then(|b| b.pending_buy_item.take());
+            let action_opt = clicked_item.map_or_else(
+                || pressed_digit.map(|digit| buy_menu.handle_key(digit, player.team)),
+                |item| Some(crate::combat::BuyMenuInputResult::Purchase(item)),
+            );
+            if let Some(action) = action_opt {
                 match action {
                     crate::combat::BuyMenuInputResult::Close => {
                         play_sound("common/wpn_hudoff.wav");
@@ -2404,26 +2947,14 @@ pub fn update_buy_menu_system(
         }
     }
 
-    // Sync menu UI visibility and text
-    let is_open = buy_menu.is_open();
+    // Legacy flat text buy menu is superseded by `vgui2::ingame_menus` (`MainBuyMenu.res` + `Buy*.res`)
     for mut vis in &mut root_q {
-        let target = if is_open {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if *vis != target {
-            *vis = target;
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
         }
     }
-
     for mut txt in &mut text_q {
-        if is_open {
-            let rendered = buy_menu.render_text(player.team, player.money);
-            if rendered != **txt {
-                **txt = rendered;
-            }
-        } else if !txt.is_empty() {
+        if !txt.is_empty() {
             txt.clear();
         }
     }
