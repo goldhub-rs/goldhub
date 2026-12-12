@@ -11,7 +11,7 @@ use std::fs;
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use goldsrc_engine_api::{RadarColor, RadarGlyphKind, RadarMarkerIr};
+use goldsrc_engine_api::{RadarColor, RadarGlyphKind, RadarMarkerIr, UiBackend};
 use goldsrc_formats::codecs::AssetDecoder;
 use goldsrc_formats::codecs::legacy::SpriteDecoder;
 
@@ -65,6 +65,40 @@ pub struct RadarAtlas {
 #[derive(Resource, Default)]
 pub struct RadarDialBuffer {
     pub markers: Vec<RadarMarkerIr>,
+}
+
+/// Live [`UiBackend`] implementation collecting [`RadarMarkerIr`] entries for a HUD frame.
+#[derive(Resource, Default, Debug, Clone)]
+pub struct HudRadarBackend {
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+    pub markers: Vec<RadarMarkerIr>,
+    pub frame_active: bool,
+}
+
+impl HudRadarBackend {
+    /// Creates an empty radar UI backend.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl UiBackend for HudRadarBackend {
+    fn begin_frame(&mut self, width: u32, height: u32) {
+        self.viewport_width = width;
+        self.viewport_height = height;
+        self.markers.clear();
+        self.frame_active = true;
+    }
+
+    fn draw_radar_marker(&mut self, marker: &RadarMarkerIr) {
+        self.markers.push(*marker);
+    }
+
+    fn end_frame(&mut self) {
+        self.frame_active = false;
+    }
 }
 
 /// Marker component for the 128x128 top-left radar dial root node.
@@ -611,5 +645,32 @@ mod tests {
             resolve_radar_glyph(-300.0, Some(RadarGlyphKind::Cross)),
             RadarGlyphKind::Cross
         );
+    }
+
+    #[test]
+    fn test_hud_radar_backend_ui_backend() {
+        let mut backend = HudRadarBackend::new();
+        backend.begin_frame(1280, 720);
+        assert!(backend.frame_active);
+        assert_eq!(backend.viewport_width, 1280);
+        assert_eq!(backend.viewport_height, 720);
+
+        let marker = RadarMarkerIr {
+            world_pos: [100.0, 200.0, 0.0],
+            color: DOT_COLOR_TEAMMATE,
+            force_glyph: None,
+            visible: true,
+        };
+        backend.draw_radar_marker(&marker);
+        assert_eq!(backend.markers.len(), 1);
+        assert_eq!(backend.markers[0].world_pos, [100.0, 200.0, 0.0]);
+
+        backend.end_frame();
+        assert!(!backend.frame_active);
+
+        // Next frame clears prior markers
+        backend.begin_frame(800, 600);
+        assert!(backend.markers.is_empty());
+        backend.end_frame();
     }
 }
