@@ -1,6 +1,9 @@
 //! KDL document parsers for complex node-graph configurations:
 //! input bindings (`bindings.kdl`), render passes (`render.kdl`), and VFS overlays (`vfs.kdl`).
 
+use std::collections::HashSet;
+use std::path::Path;
+
 use kdl::{KdlDocument, KdlNode};
 
 use crate::error::ManifestError;
@@ -24,6 +27,15 @@ pub struct InputActionNode {
 }
 
 impl InputBindingsGraph {
+    /// Reads and validates a `bindings.kdl` file from disk.
+    pub fn from_file(path: &Path) -> Result<Self, ManifestError> {
+        let content = std::fs::read_to_string(path).map_err(|e| ManifestError::Io {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
+        })?;
+        Self::parse_str(&content)
+    }
+
     /// Parses a KDL string into an input bindings node-graph.
     pub fn parse_str(content: &str) -> Result<Self, ManifestError> {
         let doc: KdlDocument = content
@@ -31,14 +43,48 @@ impl InputBindingsGraph {
             .map_err(|e: kdl::KdlError| ManifestError::KdlParse(e.to_string()))?;
 
         let mut contexts = Vec::new();
+        let mut seen_contexts = HashSet::new();
 
         for node in doc.nodes() {
-            if node.name().value() == "context" {
-                contexts.push(parse_context_node(node)?);
+            let node_name = node.name().value();
+            if node_name != "context" {
+                return Err(ManifestError::KdlParse(format!(
+                    "unexpected top-level node '{node_name}', expected 'context'"
+                )));
             }
+            let ctx = parse_context_node(node)?;
+            if !seen_contexts.insert(ctx.name.clone()) {
+                return Err(ManifestError::DuplicateIdentifier {
+                    scope: "bindings.context",
+                    name: ctx.name,
+                });
+            }
+            contexts.push(ctx);
         }
 
         Ok(Self { contexts })
+    }
+
+    /// Finds the first action name bound to the given normalized trigger (e.g. `"key:M"`).
+    pub fn action_for_trigger(&self, trigger: &str) -> Option<&str> {
+        self.contexts.iter().find_map(|ctx| {
+            ctx.actions.iter().find_map(|act| {
+                act.triggers
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(trigger))
+                    .then_some(act.action_name.as_str())
+            })
+        })
+    }
+
+    /// Returns all triggers bound to `action_name` across all contexts.
+    pub fn triggers_for_action(&self, action_name: &str) -> Vec<&str> {
+        self.contexts
+            .iter()
+            .flat_map(|ctx| ctx.actions.iter())
+            .filter(|act| act.action_name == action_name)
+            .flat_map(|act| act.triggers.iter().map(String::as_str))
+            .collect()
     }
 }
 
@@ -56,12 +102,22 @@ fn parse_context_node(node: &KdlNode) -> Result<InputContextNode, ManifestError>
     }
 
     let mut actions = Vec::new();
+    let mut seen_actions = HashSet::new();
 
     if let Some(children) = node.children() {
         for child in children.nodes() {
             let child_name = child.name().value();
             match child_name {
-                "action" => actions.push(parse_action_node(child)?),
+                "action" => {
+                    let action = parse_action_node(child)?;
+                    if !seen_actions.insert(action.action_name.clone()) {
+                        return Err(ManifestError::DuplicateIdentifier {
+                            scope: "bindings.action",
+                            name: action.action_name,
+                        });
+                    }
+                    actions.push(action);
+                }
                 other => {
                     return Err(ManifestError::KdlParse(format!(
                         "unexpected node '{other}' inside context '{name}', expected 'action'"

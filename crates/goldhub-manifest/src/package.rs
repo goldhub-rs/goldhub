@@ -24,6 +24,15 @@ pub struct GamePackageManifest {
 }
 
 impl GamePackageManifest {
+    /// Reads and validates a `game.toml` file from disk.
+    pub fn from_file(path: &Path) -> Result<Self, ManifestError> {
+        let content = std::fs::read_to_string(path).map_err(|e| ManifestError::Io {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
+        })?;
+        Self::parse_str(&content)
+    }
+
     /// Parses a `game.toml` string and validates all semantic constraints.
     pub fn parse_str(content: &str) -> Result<Self, ManifestError> {
         let manifest: Self = toml::from_str(content)

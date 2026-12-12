@@ -6,6 +6,9 @@ use thiserror::Error;
 /// Errors that can occur during manifest parsing or semantic validation.
 #[derive(Debug, Error, PartialEq)]
 pub enum ManifestError {
+    #[error("I/O error reading manifest '{path}': {reason}")]
+    Io { path: PathBuf, reason: String },
+
     #[error("failed to deserialize TOML manifest: {0}")]
     TomlDeserialization(String),
 

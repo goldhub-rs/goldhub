@@ -1,0 +1,29 @@
+[package]
+name = "goldsrc-server-cstrike"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Orthogonal, transport-agnostic Counter-Strike 1.6 authoritative server logic and entities"
+
+[dependencies]
+bevy = { workspace = true, default-features = false }
+goldsrc-engine-api = { workspace = true, features = ["builder"] }
+goldsrc-engine-core = { workspace = true }
+goldsrc-engine-physics = { workspace = true }
+goldsrc-engine-net = { workspace = true }
+goldsrc-game-cstrike = { workspace = true }
+machine-core = { workspace = true }
+wire-ring = { workspace = true }
+stitch-core = { workspace = true }
+stitch-data-layout = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+dhat = { workspace = true }
+
+[lints]
+workspace = true

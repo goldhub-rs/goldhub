@@ -1,0 +1,24 @@
+[package]
+name = "goldsrc-game-cstrike"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Canonical Counter-Strike 1.6 game logic, weapon balance, recoil tables, and GameRules"
+
+[dependencies]
+goldsrc-engine-api = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[features]
+default = ["std"]
+std = ["goldsrc-engine-api/std", "serde?/std"]
+serde = ["dep:serde", "goldsrc-engine-api/serde"]
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true
