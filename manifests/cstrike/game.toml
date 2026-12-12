@@ -1,0 +1,21 @@
+[package]
+id = "valve.cstrike"
+name = "Counter-Strike"
+version = "1.6.0"
+schema = 1
+description = "Tactical Counter-Terrorist vs Terrorist team-based shooter"
+authors = ["Valve", "Minh Le", "Jess Cliffe"]
+
+[environment]
+base = "valve.hl"
+mount_point = "cstrike"
+priority = 200
+
+[render]
+fov = 90.0
+gamma = 1.8
+clear_color = [0.0, 0.0, 0.0, 1.0]
+
+[network]
+default_port = 27015
+protocols = ["48", "goldhub-v1"]

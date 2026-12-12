@@ -1,0 +1,21 @@
+[package]
+name = "goldsrchub-vgui2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bevy = { workspace = true }
+goldsrc-engine-api = { workspace = true, features = ["builder"] }
+goldsrc-engine-core = { workspace = true }
+goldsrc-formats = { workspace = true }
+goldsrc-vfs = { workspace = true }
+goldsrc-game-cstrike = { workspace = true }
+goldhub-manifest = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

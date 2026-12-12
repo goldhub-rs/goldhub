@@ -1,0 +1,152 @@
+// Canonical Counter-Strike 1.6 input bindings manifest.
+// Strictly follows GoldSrc config.cfg defaults without developer overrides (e.g. M is chooseteam only).
+
+context "in_game" {
+    // Movement
+    action "+forward" {
+        trigger key="W"
+        trigger key="Up"
+    }
+    action "+back" {
+        trigger key="S"
+        trigger key="Down"
+    }
+    action "+moveleft" {
+        trigger key="A"
+    }
+    action "+moveright" {
+        trigger key="D"
+    }
+    action "+left" {
+        trigger key="Left"
+    }
+    action "+right" {
+        trigger key="Right"
+    }
+    action "+jump" {
+        trigger key="Space"
+    }
+    action "+duck" {
+        trigger key="ControlLeft"
+    }
+    action "+speed" {
+        trigger key="ShiftLeft"
+    }
+
+    // Combat & Weapons
+    action "+attack" {
+        trigger mouse="Left"
+    }
+    action "+attack2" {
+        trigger mouse="Right"
+    }
+    action "+reload" {
+        trigger key="R"
+    }
+    action "drop" {
+        trigger key="G"
+    }
+    action "lastinv" {
+        trigger key="Q"
+    }
+    action "invprev" {
+        trigger mouse="WheelUp"
+    }
+    action "invnext" {
+        trigger mouse="WheelDown"
+    }
+    action "slot1" {
+        trigger key="1"
+    }
+    action "slot2" {
+        trigger key="2"
+    }
+    action "slot3" {
+        trigger key="3"
+    }
+    action "slot4" {
+        trigger key="4"
+    }
+    action "slot5" {
+        trigger key="5"
+    }
+    action "slot6" {
+        trigger key="6"
+    }
+    action "slot7" {
+        trigger key="7"
+    }
+    action "slot8" {
+        trigger key="8"
+    }
+    action "slot9" {
+        trigger key="9"
+    }
+    action "slot10" {
+        trigger key="0"
+    }
+
+    // Interaction & Equipment
+    action "+use" {
+        trigger key="E"
+    }
+    action "impulse 100" {
+        trigger key="F"
+    }
+    action "impulse 201" {
+        trigger key="T"
+    }
+    action "nightvision" {
+        trigger key="N"
+    }
+    action "buy" {
+        trigger key="B"
+    }
+    action "buyammo1" {
+        trigger key="Comma"
+    }
+    action "buyammo2" {
+        trigger key="Period"
+    }
+    action "buyequip" {
+        trigger key="O"
+    }
+    action "chooseteam" {
+        trigger key="M"
+    }
+
+    // Communication & HUD
+    action "+showscores" {
+        trigger key="Tab"
+    }
+    action "messagemode" {
+        trigger key="Y"
+    }
+    action "messagemode2" {
+        trigger key="U"
+    }
+    action "radio1" {
+        trigger key="Z"
+    }
+    action "radio2" {
+        trigger key="X"
+    }
+    action "radio3" {
+        trigger key="C"
+    }
+    action "+voicerecord" {
+        trigger key="K"
+    }
+    action "snapshot" {
+        trigger key="F5"
+    }
+}
+
+context "global" {
+    action "toggleconsole" {
+        trigger key="Backquote"
+    }
+    action "cancelselect" {
+        trigger key="Escape"
+    }
+}

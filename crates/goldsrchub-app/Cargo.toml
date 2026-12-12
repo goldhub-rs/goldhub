@@ -1,0 +1,46 @@
+[package]
+name = "goldsrchub-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Interactive 3D engine viewport and seamless hybrid launcher shell for GoldSrcHub"
+
+[dependencies]
+bevy = { workspace = true }
+goldsrc-formats-ir = { workspace = true, features = ["std"] }
+goldsrc-formats = { workspace = true }
+goldsrc-vfs = { workspace = true }
+goldsrc-engine-api = { workspace = true, features = ["std", "builder"] }
+goldsrc-engine-core = { workspace = true }
+goldsrc-engine-physics = { workspace = true }
+goldsrc-engine-audio = { workspace = true }
+goldsrc-engine-net = { workspace = true }
+goldsrc-engine = { workspace = true }
+goldsrc-game-cstrike = { workspace = true }
+goldsrc-server-cstrike = { workspace = true }
+goldhub-manifest = { workspace = true }
+goldsrchub-hud = { workspace = true }
+goldsrchub-vgui2 = { workspace = true }
+kdl = { workspace = true }
+flatasset-core = { workspace = true }
+flatasset-mesh = { workspace = true }
+flatasset-world = { workspace = true }
+flatasset-audio = { workspace = true }
+proc-safety = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+memmap2 = { workspace = true }
+
+[dev-dependencies]
+goldsrc-vfs = { workspace = true }
+proptest = { workspace = true }
+
+[[bench]]
+name = "comparative_asset_bench"
+harness = false
+
+[lints]
+workspace = true

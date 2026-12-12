@@ -1,0 +1,20 @@
+[package]
+id = "valve.hl"
+name = "Half-Life"
+version = "1.1.2"
+schema = 1
+description = "Base GoldSrc Half-Life engine assets and shared game resources"
+authors = ["Valve"]
+
+[environment]
+mount_point = "valve"
+priority = 100
+
+[render]
+fov = 90.0
+gamma = 1.8
+clear_color = [0.0, 0.0, 0.0, 1.0]
+
+[network]
+default_port = 27015
+protocols = ["48", "goldhub-v1"]
