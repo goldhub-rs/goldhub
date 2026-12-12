@@ -2819,9 +2819,7 @@ pub fn update_env_glows_system(
         tf.rotation = facing;
         let dist = glow.origin.distance(cam_pos);
 
-        if col_loaded
-            && let Some(col_res) = collision_res.as_ref()
-        {
+        if col_loaded && let Some(col_res) = collision_res.as_ref() {
             use goldsrc_engine_physics::WorldTrace;
             let tr = col_res.trace_player_hull(
                 [cam_pos.x, -cam_pos.z, cam_pos.y],
@@ -2892,15 +2890,7 @@ impl Plugin for SpritePlugin {
 }
 
 /// Default search directories for resolving game assets.
-const DEFAULT_ROOTS: &[&str] = &[
-    "C:/Games/CS 1.6 GoldClient/cstrike",
-    "C:/Games/CS 1.6 GoldClient/valve",
-    "C:/Program Files (x86)/Steam/steamapps/common/Half-Life/cstrike",
-    "C:/Program Files (x86)/Steam/steamapps/common/Half-Life/valve",
-    "C:/Games/Counter-Strike 1.6/cstrike",
-    "C:/Games/Counter-Strike 1.6/valve",
-    "assets",
-];
+const DEFAULT_ROOTS: &[&str] = &["cstrike", "valve", "assets"];
 
 pub fn resolve_file_path(relative_path: &str, search_paths: &GameSearchPaths) -> Option<PathBuf> {
     let clean = relative_path.replace('\\', "/");

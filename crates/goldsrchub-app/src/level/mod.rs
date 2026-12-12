@@ -23,11 +23,12 @@ pub struct WorldLevelEntity;
 #[must_use]
 pub fn resolve_bsp_path(requested: Option<&str>) -> Option<PathBuf> {
     if let Some(req) = requested {
-        let p = Path::new(req);
-        if p.exists() {
-            return Some(p.to_path_buf());
+        let safe_req = crate::cvar::sanitize_relative_path(req)?;
+        if safe_req.exists() {
+            return Some(safe_req);
         }
-        let stem = req.strip_suffix(".bsp").unwrap_or(req);
+        let req_str = safe_req.to_string_lossy();
+        let stem = req_str.strip_suffix(".bsp").unwrap_or(&req_str);
         let bsp_name = format!("{stem}.bsp");
         for env_key in ["GOLDSRC_GAME_DIR", "GOLDHUB_GAME_DIR", "GOLDS_GAME_DIR"] {
             if let Ok(base) = std::env::var(env_key) {
@@ -45,8 +46,6 @@ pub fn resolve_bsp_path(requested: Option<&str>) -> Option<PathBuf> {
             "assets/maps",
             "../CS16/cstrike/maps",
             "../CS16/hlmsl/test_maps",
-            "C:/Games/CS 1.6 GoldClient/cstrike/maps",
-            "C:/Games/CS 1.6 GoldClient/valve/maps",
         ] {
             let cand = Path::new(dir).join(&bsp_name);
             if cand.exists() {
@@ -65,9 +64,9 @@ pub fn resolve_bsp_path(requested: Option<&str>) -> Option<PathBuf> {
 
     for fallback in [
         "cstrike/maps/de_inferno.bsp",
+        "valve/maps/de_inferno.bsp",
         "assets/maps/de_inferno.bsp",
         "../CS16/hlmsl/test_maps/de_inferno.bsp",
-        "C:/Games/CS 1.6 GoldClient/cstrike/maps/de_inferno.bsp",
     ] {
         let p = Path::new(fallback);
         if p.exists() {
@@ -1067,6 +1066,21 @@ fn handle_disconnect_cleanup_system(
     }
 }
 
+fn clear_disconnected_map_state(
+    cached_col: &mut crate::player::CachedWorldCollision,
+    current_map: &mut CurrentMapInfo,
+    conn_state: &mut crate::vgui2::ConnectionState,
+    player_q: &mut Query<(&mut Transform, &mut crate::player::PlayerController)>,
+) {
+    *conn_state = crate::vgui2::ConnectionState::Disconnected;
+    cached_col.clear();
+    current_map.map_name.clear();
+    current_map.is_aztec = false;
+    if let Ok((_, mut player)) = player_q.get_single_mut() {
+        player.is_active = false;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_load_map_request_system(
     mut commands: Commands,
@@ -1078,19 +1092,38 @@ fn handle_load_map_request_system(
     mut player_q: Query<(&mut Transform, &mut crate::player::PlayerController)>,
 ) {
     for ev in events.read() {
-        despawn_all_world_entities(&mut commands, &q);
         let Some(bsp_path) = resolve_bsp_path(Some(&ev.map_name)) else {
             tracing::warn!(map = %ev.map_name, "LoadMapRequestEvent: BSP file not found");
+            clear_disconnected_map_state(
+                &mut cached_col,
+                &mut current_map,
+                &mut conn_state,
+                &mut player_q,
+            );
             continue;
         };
         let Ok(raw_bytes) = fs::read(&bsp_path) else {
             tracing::warn!(path = %bsp_path.display(), "LoadMapRequestEvent: failed to read BSP");
+            clear_disconnected_map_state(
+                &mut cached_col,
+                &mut current_map,
+                &mut conn_state,
+                &mut player_q,
+            );
             continue;
         };
         let Ok(bsp) = goldsrc_formats::codecs::legacy::bsp::BspLevel::from_bytes(&raw_bytes) else {
             tracing::warn!(path = %bsp_path.display(), "LoadMapRequestEvent: invalid BSP");
+            clear_disconnected_map_state(
+                &mut cached_col,
+                &mut current_map,
+                &mut conn_state,
+                &mut player_q,
+            );
             continue;
         };
+
+        despawn_all_world_entities(&mut commands, &q);
 
         if let Ok(collision) = goldsrc_formats::transpile::compile_bsp_collision(&bsp) {
             cached_col.rebuild(Some(collision));

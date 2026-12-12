@@ -6,9 +6,7 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
-use goldsrc_game_cstrike::{
-    AmmoCaliber, BuyItem, CsTeam, MapScenarioFlags, RoundState, WeaponId,
-};
+use goldsrc_game_cstrike::{AmmoCaliber, BuyItem, CsTeam, MapScenarioFlags, RoundState, WeaponId};
 
 /// UI-level Buy Menu category state (including `Closed` and `Main` root menu).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -12,8 +12,8 @@ pub use goldsrchub_vgui2::{
     VguiDownIconSlot, VguiDraggableWindow, VguiFontResources, VguiGameMenuState, VguiIcons,
     VguiInGameActiveButtons, VguiLocalization, VguiMatchViewModel, VguiPlayerInfo,
     VguiResizeHandle, VguiResizerIconSlot, VguiRoundResetEvent, VguiSchemes, VguiSearchPaths,
-    VguiSteamIconSlot, VguiTeamClassState, VguiTitleBar, VguiUpIconSlot, VguiWindowKind,
-    contracts, dialogs, game_menu, ingame_menus, res_layout, scheme, scoreboard, vdf,
+    VguiSteamIconSlot, VguiTeamClassState, VguiTitleBar, VguiUpIconSlot, VguiWindowKind, contracts,
+    dialogs, game_menu, ingame_menus, res_layout, scheme, scoreboard, vdf,
 };
 
 use crate::audio::{GameSearchPaths, GoldSrcAudioBank};
@@ -212,19 +212,13 @@ fn from_vgui_buy_cat(cat: VguiBuyCategory) -> BuyMenuCategory {
     }
 }
 
-fn sync_buy_to_vgui_system(
-    buy_menu: Res<BuyMenuState>,
-    mut bridge: ResMut<VguiBuyMenuBridge>,
-) {
+fn sync_buy_to_vgui_system(buy_menu: Res<BuyMenuState>, mut bridge: ResMut<VguiBuyMenuBridge>) {
     if buy_menu.is_changed() {
         bridge.category = to_vgui_buy_cat(buy_menu.category);
     }
 }
 
-fn sync_vgui_to_buy_system(
-    bridge: Res<VguiBuyMenuBridge>,
-    mut buy_menu: ResMut<BuyMenuState>,
-) {
+fn sync_vgui_to_buy_system(bridge: Res<VguiBuyMenuBridge>, mut buy_menu: ResMut<BuyMenuState>) {
     if bridge.is_changed() {
         let mapped = from_vgui_buy_cat(bridge.category);
         if buy_menu.category != mapped {
@@ -306,7 +300,11 @@ fn sync_live_view_to_cvars_system(
     cvars.set("cl_righthand", if view.cl_righthand { "1" } else { "0" });
     cvars.set(
         "cl_crosshair_translucent",
-        if view.cl_crosshair_translucent { "1" } else { "0" },
+        if view.cl_crosshair_translucent {
+            "1"
+        } else {
+            "0"
+        },
     );
     cvars.set("volume", &format!("{:.2}", view.volume));
     cvars.set("mp3volume", &format!("{:.2}", view.mp3volume));

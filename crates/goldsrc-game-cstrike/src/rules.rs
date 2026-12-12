@@ -528,7 +528,8 @@ impl CsGameRules {
             RoundState::RoundLive => {
                 self.round_timer -= dt;
                 if self.round_timer <= 0.0 {
-                    let _ = self.terminate_with(RoundEndReason::TargetSaved);
+                    let outcome = self.terminate_with(RoundEndReason::TargetSaved);
+                    self.last_outcome = Some(outcome);
                 }
             }
             RoundState::RoundEnd => {

@@ -28,6 +28,7 @@ pub struct InProcessTransport {
     c2s_rx: Consumer<HeapStorage>,
     s2c_tx: Producer<HeapStorage>,
     s2c_rx: Consumer<HeapStorage>,
+    dropped_s2c_packets: u64,
 }
 
 impl Default for InProcessTransport {
@@ -52,7 +53,14 @@ impl InProcessTransport {
             c2s_rx,
             s2c_tx,
             s2c_rx,
+            dropped_s2c_packets: 0,
         }
+    }
+
+    /// Returns the total number of server-to-client packets dropped due to ring backpressure.
+    #[must_use]
+    pub const fn dropped_s2c_packets(&self) -> u64 {
+        self.dropped_s2c_packets
     }
 
     /// Pushes a client packet directly into the server's incoming `wire-ring`.
@@ -72,11 +80,26 @@ impl ServerTransport for InProcessTransport {
     }
 
     fn send_to(&mut self, client_id: u32, packet: &[u8]) {
-        let _ = write_framed(&mut self.s2c_tx, client_id, packet);
+        if !write_framed(&mut self.s2c_tx, client_id, packet) {
+            self.dropped_s2c_packets = self.dropped_s2c_packets.saturating_add(1);
+            tracing::warn!(
+                client_id,
+                bytes = packet.len(),
+                dropped_s2c_packets = self.dropped_s2c_packets,
+                "InProcessTransport s2c ring buffer full; dropping packet"
+            );
+        }
     }
 
     fn broadcast(&mut self, packet: &[u8]) {
-        let _ = write_framed(&mut self.s2c_tx, 0, packet);
+        if !write_framed(&mut self.s2c_tx, 0, packet) {
+            self.dropped_s2c_packets = self.dropped_s2c_packets.saturating_add(1);
+            tracing::warn!(
+                bytes = packet.len(),
+                dropped_s2c_packets = self.dropped_s2c_packets,
+                "InProcessTransport s2c ring buffer full; dropping broadcast packet"
+            );
+        }
     }
 }
 

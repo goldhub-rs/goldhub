@@ -25,9 +25,7 @@ use crate::combat::{BuyMenuCategory, BuyMenuState, execute_buy_transaction, pars
 use crate::cvar::CvarRegistry;
 use crate::entity::{BombMapParams, RoundResetEvent, ScenarioMapData};
 use crate::level::CurrentMapInfo;
-use crate::player::{
-    CameraControlMode, CameraPerspective, PlayerController, PlayerFlashlight,
-};
+use crate::player::{CameraControlMode, CameraPerspective, PlayerController, PlayerFlashlight};
 use crate::studio::world_entity::HostageEntity;
 
 pub struct HudPlugin;
@@ -158,9 +156,17 @@ fn sync_hud_view_model_system(
         vm.has_helmet = p.has_helmet;
         vm.has_defuser = p.has_defuser;
         vm.money = p.money;
-        vm.position = Vec3::new(p.sim.current.origin[0], p.sim.current.origin[2], -p.sim.current.origin[1]);
+        vm.position = Vec3::new(
+            p.sim.current.origin[0],
+            p.sim.current.origin[2],
+            -p.sim.current.origin[1],
+        );
         vm.yaw_deg = p.yaw.to_degrees() + 90.0;
-        vm.velocity = Vec3::new(p.sim.current.velocity[0], p.sim.current.velocity[2], -p.sim.current.velocity[1]);
+        vm.velocity = Vec3::new(
+            p.sim.current.velocity[0],
+            p.sim.current.velocity[2],
+            -p.sim.current.velocity[1],
+        );
         vm.is_ducking = p.sim.current.is_ducking;
         vm.in_air = !p.sim.current.on_ground;
         vm.in_buy_zone = p.in_buy_zone;
@@ -283,19 +289,13 @@ fn from_hud_buy_cat(cat: HudBuyCategory) -> BuyMenuCategory {
     }
 }
 
-fn sync_buy_menu_to_hud_system(
-    buy_menu: Res<BuyMenuState>,
-    mut bridge: ResMut<HudBuyMenuBridge>,
-) {
+fn sync_buy_menu_to_hud_system(buy_menu: Res<BuyMenuState>, mut bridge: ResMut<HudBuyMenuBridge>) {
     if buy_menu.is_changed() {
         bridge.category = to_hud_buy_cat(buy_menu.category);
     }
 }
 
-fn sync_hud_to_buy_menu_system(
-    bridge: Res<HudBuyMenuBridge>,
-    mut buy_menu: ResMut<BuyMenuState>,
-) {
+fn sync_hud_to_buy_menu_system(bridge: Res<HudBuyMenuBridge>, mut buy_menu: ResMut<BuyMenuState>) {
     if bridge.is_changed() {
         let mapped = from_hud_buy_cat(bridge.category);
         if buy_menu.category != mapped {
@@ -395,20 +395,29 @@ fn process_hud_cvar_commands_system(
                     {
                         p.money = amt.clamp(0, 16000);
                     }
-                    console.lines.push_back(format!("Current balance: ${}", p.money));
+                    console
+                        .lines
+                        .push_back(format!("Current balance: ${}", p.money));
                 }
             }
             "autobuy" => {
                 if let Ok((mut p, mut inv)) = player_q.get_single_mut() {
                     let list: &[&str] = match p.team {
-                        CsTeam::CounterTerrorist => {
-                            &["m4a1", "famas", "mp5", "vesthelm", "defuser", "primammo", "secammo"]
-                        }
+                        CsTeam::CounterTerrorist => &[
+                            "m4a1", "famas", "mp5", "vesthelm", "defuser", "primammo", "secammo",
+                        ],
                         _ => &["ak47", "galil", "mp5", "vesthelm", "primammo", "secammo"],
                     };
                     for alias in list {
-                        if let Some(item) = parse_buy_alias(alias) {
-                            let _ = execute_buy_transaction(&mut p, inv.as_deref_mut(), &rules.rules, item);
+                        if let Some(item) = parse_buy_alias(alias)
+                            && let Err(reason) = execute_buy_transaction(
+                                &mut p,
+                                inv.as_deref_mut(),
+                                &rules.rules,
+                                item,
+                            )
+                        {
+                            tracing::debug!(%alias, reason, "autobuy skipped item");
                         }
                     }
                 }
@@ -416,31 +425,57 @@ fn process_hud_cvar_commands_system(
             "cvarlist" => {
                 if let Some(ref cvars) = cvars_opt {
                     let list = cvars.matching(rest_val.unwrap_or(""));
-                    console.lines.push_back(format!("CVar List ({}):", list.len()));
+                    console
+                        .lines
+                        .push_back(format!("CVar List ({}):", list.len()));
                     for e in list {
-                        console.lines.push_back(format!("  {:<24} = \"{}\"", e.name, e.string_value));
+                        console
+                            .lines
+                            .push_back(format!("  {:<24} = \"{}\"", e.name, e.string_value));
                     }
                 }
             }
             "writecfg" => {
                 if let Some(ref cvars) = cvars_opt {
                     let out = rest_val.unwrap_or("config.cfg");
-                    if let Err(e) = std::fs::write(out, cvars.format_archive_cfg()) {
-                        console.lines.push_back(format!("Failed writing {out}: {e}"));
+                    if let Some(safe_path) = crate::cvar::sanitize_relative_path(out) {
+                        if let Err(e) = std::fs::write(&safe_path, cvars.format_archive_cfg()) {
+                            console
+                                .lines
+                                .push_back(format!("Failed writing {out}: {e}"));
+                        }
+                    } else {
+                        console.lines.push_back(format!(
+                            "Invalid config path (must be relative without '..'): {out}"
+                        ));
                     }
                 }
             }
             "exec" => {
                 if let Some(file) = rest_val {
+                    let Some(safe_rel) = crate::cvar::sanitize_relative_path(file) else {
+                        console.lines.push_back(format!(
+                            "Invalid config path (must be relative without '..'): {file}"
+                        ));
+                        continue;
+                    };
+                    let safe_str = safe_rel.to_string_lossy();
                     let content_opt = search_paths
                         .as_deref()
-                        .and_then(|sp| crate::cvar::resolve_cfg_path(file, sp))
+                        .and_then(|sp| crate::cvar::resolve_cfg_path(&safe_str, sp))
                         .and_then(|p| std::fs::read_to_string(p).ok())
-                        .or_else(|| std::fs::read_to_string(file).ok());
+                        .or_else(|| std::fs::read_to_string(&safe_rel).ok());
                     if let (Some(content), Some(ref mut cvars)) =
                         (content_opt, cvars_opt.as_deref_mut())
                     {
-                        let _ = cvars.apply_cfg_str(&content);
+                        let leftover = cvars.apply_cfg_str(&content);
+                        if !leftover.is_empty() {
+                            tracing::debug!(
+                                file = %safe_str,
+                                count = leftover.len(),
+                                "exec skipped non-cvar statements"
+                            );
+                        }
                         console.lines.push_back(format!("Executed {file}"));
                     } else {
                         console.lines.push_back(format!("Couldn't exec {file}"));
@@ -453,7 +488,10 @@ fn process_hud_cvar_commands_system(
                         && cvars.set(head, val)
                     {
                         if let Some(e) = cvars.get(head) {
-                            console.lines.push_back(format!("\"{}\" changed to \"{}\"", e.name, e.string_value));
+                            console.lines.push_back(format!(
+                                "\"{}\" changed to \"{}\"",
+                                e.name, e.string_value
+                            ));
                         }
                         continue;
                     }

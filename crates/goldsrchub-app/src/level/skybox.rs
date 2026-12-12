@@ -4,7 +4,7 @@
 //! contiguous single-entity hierarchical layout, and unlit GPU materials.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
@@ -43,28 +43,32 @@ pub fn update_skybox_position(
 
 /// Discovers the 6 skybox TGA face textures on disk.
 fn find_skybox_file(sky_name: &str, suffix: &str) -> Option<PathBuf> {
-    let candidate_dirs = [
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    for env_key in ["GOLDSRC_GAME_DIR", "GOLDHUB_GAME_DIR", "GOLDS_GAME_DIR"] {
+        if let Ok(base) = std::env::var(env_key) {
+            candidate_dirs.push(PathBuf::from(&base).join("cstrike/gfx/env"));
+            candidate_dirs.push(PathBuf::from(&base).join("valve/gfx/env"));
+            candidate_dirs.push(PathBuf::from(&base).join("gfx/env"));
+        }
+    }
+    for rel in [
         "assets/gfx/env",
         "cstrike/gfx/env",
         "valve/gfx/env",
         "../CS16/hlmsl/gfx/env",
-        "C:/Games/CS 1.6 GoldClient/cstrike/gfx/env",
-        "C:/Games/CS 1.6 GoldClient/valve/gfx/env",
-        "C:/Games/Counter-Strike 1.6/cstrike/gfx/env",
-        "C:/Games/Counter-Strike 1.6/valve/gfx/env",
-        "C:/Program Files (x86)/Steam/steamapps/common/Half-Life/cstrike/gfx/env",
-        "C:/Program Files (x86)/Steam/steamapps/common/Half-Life/valve/gfx/env",
-    ];
+    ] {
+        candidate_dirs.push(PathBuf::from(rel));
+    }
 
     let filename = format!("{sky_name}{suffix}.tga");
     let filename_lower = format!("{}{}.tga", sky_name.to_lowercase(), suffix);
 
-    for dir in candidate_dirs {
-        let p1 = Path::new(dir).join(&filename);
+    for dir in &candidate_dirs {
+        let p1 = dir.join(&filename);
         if p1.exists() {
             return Some(p1);
         }
-        let p2 = Path::new(dir).join(&filename_lower);
+        let p2 = dir.join(&filename_lower);
         if p2.exists() {
             return Some(p2);
         }

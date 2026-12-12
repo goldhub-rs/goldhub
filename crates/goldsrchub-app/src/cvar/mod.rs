@@ -466,12 +466,55 @@ fn trim_cfg_quotes(val: &str) -> &str {
     }
 }
 
+/// Sanitizes a user/console-supplied relative path, rejecting NUL bytes,
+/// leading `/` or `\`, Windows drive prefixes, and `..` traversal components.
+#[must_use]
+pub fn sanitize_relative_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for seg in trimmed.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        out.push(seg);
+    }
+    if out.as_os_str().is_empty() {
+        return None;
+    }
+    if out.is_absolute()
+        || out.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    Some(out)
+}
+
 /// Resolves a `.cfg` path inside `GameSearchPaths` or local workspace fallback.
 pub fn resolve_cfg_path(filename: &str, search_paths: &GameSearchPaths) -> Option<PathBuf> {
-    crate::sprite::resolve_file_path(filename, search_paths).or_else(|| {
-        let local = PathBuf::from(filename);
-        local.exists().then_some(local)
-    })
+    let safe_rel = sanitize_relative_path(filename)?;
+    let safe_str = safe_rel.to_string_lossy();
+    crate::sprite::resolve_file_path(&safe_str, search_paths)
+        .or_else(|| safe_rel.exists().then_some(safe_rel))
 }
 
 /// Loads `config.cfg` and `autoexec.cfg` at Startup so saved user preferences apply immediately.

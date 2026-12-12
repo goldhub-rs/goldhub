@@ -130,11 +130,9 @@ pub fn spawn_game_menu_system(
         let base_h = bg_layout.base_h.max(1.0);
         for tile in bg_layout.tiles {
             if let Some(handle) = load_vgui_tga(&tile.path, sp, &mut images) {
-                let (tw, th) = images
-                    .get(&handle)
-                    .map_or((256.0, 256.0), |img| {
-                        (img.width() as f32, img.height() as f32)
-                    });
+                let (tw, th) = images.get(&handle).map_or((256.0, 256.0), |img| {
+                    (img.width() as f32, img.height() as f32)
+                });
                 let tile_ent = commands
                     .spawn((
                         ImageNode::new(handle),

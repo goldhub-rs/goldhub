@@ -9,7 +9,7 @@
 //! 3. Audio: RIFF WAV (Birds1.wav) heap reading vs FlatAudio (Birds1.fls) zero-copy view.
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use flatasset_audio::FlatAudioView;
@@ -18,24 +18,29 @@ use flatasset_mesh::FlatMeshView;
 use flatasset_world::FlatWorldView;
 use memmap2::Mmap;
 
-const LEGACY_BSP: &str = r"C:\Games\CS 1.6 GoldClient\cstrike\maps\de_dust2.bsp";
-const FLAT_BSP_BUNDLE: &str = r"D:\Repo\cstrike_flat\maps\de_dust2_raw.flb";
-const FLAT_BSP_RAW: &str = r"D:\Repo\flatworld-rs\converted_maps\de_dust2.flw";
-
-const LEGACY_MDL: &str = r"C:\Games\CS 1.6 GoldClient\cstrike\models\v_ak47.mdl";
-const FLAT_MDL_BUNDLE: &str = r"D:\Repo\cstrike_flat\models\v_ak47_raw.flb";
-const FLAT_MDL_RAW: &str = r"D:\Repo\cstrike_flat\models\v_ak47.flm";
-
-const LEGACY_WAV: &str = r"C:\Games\CS 1.6 GoldClient\cstrike\sound\ambience\Birds1.wav";
-const FLAT_FLS: &str = r"D:\Repo\cstrike_flat\sound\ambience\Birds1.fls";
+fn resolve_bench_asset(env_vars: &[&str], relative_fallback: &str) -> PathBuf {
+    for key in env_vars {
+        if let Ok(base) = std::env::var(key) {
+            let candidate = Path::new(&base).join(relative_fallback);
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from(relative_fallback)
+}
 
 fn bench_maps() {
     println!("\n================================================================================");
     println!(" [1/3] MAP LOADING: Legacy BSP30 vs FlatWorld (.flb / .flw)");
     println!("================================================================================");
 
-    if Path::new(LEGACY_BSP).exists() {
-        let bsp_bytes = std::fs::read(LEGACY_BSP).expect("read legacy bsp");
+    let legacy_bsp = resolve_bench_asset(
+        &["GOLDHUB_GAME_DIR", "GOLDS_GAME_DIR"],
+        "cstrike/maps/de_dust2.bsp",
+    );
+    if legacy_bsp.exists() {
+        let bsp_bytes = std::fs::read(&legacy_bsp).expect("read legacy bsp");
         let start = Instant::now();
         let iterations = 100;
         for _ in 0..iterations {
@@ -52,8 +57,10 @@ fn bench_maps() {
         );
     }
 
-    if Path::new(FLAT_BSP_RAW).exists() {
-        let file = File::open(FLAT_BSP_RAW).expect("open flat bsp raw");
+    let flat_bsp_raw =
+        resolve_bench_asset(&["GOLDHUB_FLATWORLD_DIR"], "converted_maps/de_dust2.flw");
+    if flat_bsp_raw.exists() {
+        let file = File::open(&flat_bsp_raw).expect("open flat bsp raw");
         // SAFETY: File is mapped read-only for benchmarking zero-copy view mounting.
         let mmap = unsafe { Mmap::map(&file) }.expect("mmap flat bsp");
         let start = Instant::now();
@@ -72,8 +79,10 @@ fn bench_maps() {
         );
     }
 
-    if Path::new(FLAT_BSP_BUNDLE).exists() {
-        let file = File::open(FLAT_BSP_BUNDLE).expect("open flat bsp bundle");
+    let flat_bsp_bundle =
+        resolve_bench_asset(&["GOLDHUB_FLAT_DIR"], "cstrike_flat/maps/de_dust2_raw.flb");
+    if flat_bsp_bundle.exists() {
+        let file = File::open(&flat_bsp_bundle).expect("open flat bsp bundle");
         // SAFETY: File is mapped read-only for benchmarking zero-copy view mounting.
         let mmap = unsafe { Mmap::map(&file) }.expect("mmap flat bsp");
         let start = Instant::now();
@@ -99,8 +108,12 @@ fn bench_models() {
     println!(" [2/3] MODEL LOADING: StudioMDL vs FlatMesh (.flb / .flm)");
     println!("================================================================================");
 
-    if Path::new(LEGACY_MDL).exists() {
-        let mdl_bytes = std::fs::read(LEGACY_MDL).expect("read legacy mdl");
+    let legacy_mdl = resolve_bench_asset(
+        &["GOLDHUB_GAME_DIR", "GOLDS_GAME_DIR"],
+        "cstrike/models/v_ak47.mdl",
+    );
+    if legacy_mdl.exists() {
+        let mdl_bytes = std::fs::read(&legacy_mdl).expect("read legacy mdl");
         let decoder = goldsrc_formats::codecs::legacy::StudioMdlDecoder;
         let start = Instant::now();
         let iterations = 500;
@@ -118,8 +131,9 @@ fn bench_models() {
         );
     }
 
-    if Path::new(FLAT_MDL_RAW).exists() {
-        let file = File::open(FLAT_MDL_RAW).expect("open flat mdl raw");
+    let flat_mdl_raw = resolve_bench_asset(&["GOLDHUB_FLAT_DIR"], "cstrike_flat/models/v_ak47.flm");
+    if flat_mdl_raw.exists() {
+        let file = File::open(&flat_mdl_raw).expect("open flat mdl raw");
         // SAFETY: File is mapped read-only for benchmarking zero-copy view mounting.
         let mmap = unsafe { Mmap::map(&file) }.expect("mmap flat mdl");
         let start = Instant::now();
@@ -136,8 +150,10 @@ fn bench_models() {
         );
     }
 
-    if Path::new(FLAT_MDL_BUNDLE).exists() {
-        let file = File::open(FLAT_MDL_BUNDLE).expect("open flat mdl bundle");
+    let flat_mdl_bundle =
+        resolve_bench_asset(&["GOLDHUB_FLAT_DIR"], "cstrike_flat/models/v_ak47_raw.flb");
+    if flat_mdl_bundle.exists() {
+        let file = File::open(&flat_mdl_bundle).expect("open flat mdl bundle");
         // SAFETY: File is mapped read-only for benchmarking zero-copy view mounting.
         let mmap = unsafe { Mmap::map(&file) }.expect("mmap flat mdl");
         let start = Instant::now();
@@ -162,8 +178,12 @@ fn bench_audio() {
     println!(" [3/3] AUDIO LOADING: RIFF WAV vs FlatAudio (.fls)");
     println!("================================================================================");
 
-    if Path::new(LEGACY_WAV).exists() {
-        let wav_bytes = std::fs::read(LEGACY_WAV).expect("read legacy wav");
+    let legacy_wav = resolve_bench_asset(
+        &["GOLDHUB_GAME_DIR", "GOLDS_GAME_DIR"],
+        "cstrike/sound/ambience/Birds1.wav",
+    );
+    if legacy_wav.exists() {
+        let wav_bytes = std::fs::read(&legacy_wav).expect("read legacy wav");
         let start = Instant::now();
         let iterations = 10_000;
         for _ in 0..iterations {
@@ -180,8 +200,12 @@ fn bench_audio() {
         );
     }
 
-    if Path::new(FLAT_FLS).exists() {
-        let file = File::open(FLAT_FLS).expect("open flat fls");
+    let flat_fls = resolve_bench_asset(
+        &["GOLDHUB_FLAT_DIR"],
+        "cstrike_flat/sound/ambience/Birds1.fls",
+    );
+    if flat_fls.exists() {
+        let file = File::open(&flat_fls).expect("open flat fls");
         // SAFETY: File is mapped read-only for benchmarking zero-copy view mounting.
         let mmap = unsafe { Mmap::map(&file) }.expect("mmap flat fls");
         let start = Instant::now();

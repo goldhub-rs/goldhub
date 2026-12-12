@@ -4334,13 +4334,13 @@ pub fn weapon_fire_and_reload_system(
 
     let def = get_weapon_def(state.id);
 
-    // Tick queued Glock-18 (`0.1s` @ `0.05`) / FAMAS (`0.05s` @ `0.03`) Burst-Fire follow-up shots
+    // Tick queued Glock-18 (`0.0s` consecutive frames per ReGameDLL `weapons.cpp:990`) / FAMAS (`0.05s`) Burst-Fire follow-up shots
     if state.burst_shots_remaining > 0 {
         state.burst_timer -= dt;
         if state.burst_timer <= 0.0 {
             state.burst_shots_remaining -= 1;
             let is_famas = state.id == WeaponId::Famas;
-            state.burst_timer = if is_famas { 0.05 } else { 0.1 };
+            state.burst_timer = if is_famas { 0.05 } else { 0.0 };
             let burst_spread = if is_famas { 0.03 } else { 0.05 };
             if state.clip > 0 {
                 state.clip -= 1;
@@ -4789,7 +4789,7 @@ fn fire_weapon_round(
     if is_glock_burst || is_famas_burst {
         state.next_secondary_attack = state.next_primary_attack;
         state.burst_shots_remaining = (state.clip.max(0) as u8).min(2);
-        state.burst_timer = if is_famas_burst { 0.05 } else { 0.1 };
+        state.burst_timer = if is_famas_burst { 0.05 } else { 0.0 };
     }
     state.decrease_shots_timer = 0.4;
 
@@ -5352,5 +5352,97 @@ mod tests {
                 "Y coordinate must align along vertical edge"
             );
         }
+    }
+
+    fn setup_10ms_burst_test_app(id: WeaponId, clip: i32, reserve: i32) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(10),
+        ));
+        app.insert_resource(CameraPerspective::FirstPerson);
+        app.init_resource::<PendingWeaponSelection>();
+        app.init_resource::<GameSearchPaths>();
+        app.init_resource::<GoldSrcAudioBank>();
+        app.init_resource::<Assets<AudioSource>>();
+        app.init_resource::<ButtonInput<MouseButton>>();
+        app.init_resource::<ButtonInput<KeyCode>>();
+        app.init_resource::<CachedWorldCollision>();
+        app.init_resource::<StudioModelStore>();
+        app.init_resource::<SpriteStore>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<crate::hud::text_channels::ConsoleOverlayState>();
+        app.add_event::<FireTargetEvent>();
+        app.add_event::<BreakEntityEvent>();
+        app.add_systems(Update, weapon_fire_and_reload_system);
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Transform::default(),
+            GlobalTransform::default(),
+            PlayerController::default(),
+            ActiveWeaponState {
+                id,
+                clip,
+                reserve,
+                burst_mode: true,
+                accuracy: goldsrc_game_cstrike::initial_weapon_accuracy(id),
+                ..Default::default()
+            },
+            PlayerRecoil::default(),
+        ));
+        app.update();
+        app
+    }
+
+    #[test]
+    fn test_glock18_burst_consecutive_frames_vs_famas_cadence() {
+        // ReGameDLL `weapons.cpp:990-997`: Glock-18 fires remaining burst rounds unconditionally
+        // every frame (`m_flGlock18Shoot != 0`), whereas FAMAS waits `0.05s` between shots.
+        let mut glock_app = setup_10ms_burst_test_app(WeaponId::Glock18, 20, 120);
+        glock_app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        glock_app.update();
+        glock_app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        {
+            let mut q = glock_app.world_mut().query::<&ActiveWeaponState>();
+            assert_eq!(q.single(glock_app.world()).clip, 19);
+        }
+
+        // Next two 10ms frames fire shots #2 and #3 consecutively.
+        glock_app.update();
+        {
+            let mut q = glock_app.world_mut().query::<&ActiveWeaponState>();
+            assert_eq!(q.single(glock_app.world()).clip, 18);
+        }
+        glock_app.update();
+        {
+            let mut q = glock_app.world_mut().query::<&ActiveWeaponState>();
+            let st = q.single(glock_app.world());
+            assert_eq!(st.clip, 17);
+            assert_eq!(st.burst_shots_remaining, 0);
+        }
+
+        // FAMAS still waits 0.05s between follow-up burst shots.
+        let mut famas_app = setup_10ms_burst_test_app(WeaponId::Famas, 25, 90);
+        famas_app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        famas_app.update();
+        famas_app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        famas_app.update();
+        let mut q = famas_app.world_mut().query::<&ActiveWeaponState>();
+        assert_eq!(q.single(famas_app.world()).clip, 24);
     }
 }

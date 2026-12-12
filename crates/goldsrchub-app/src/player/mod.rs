@@ -6,11 +6,11 @@
 
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
-use goldsrc_formats::ir::CollisionModel;
 use goldsrc_engine_physics::{
     BspWorldCollision, EntityCompositeTrace, FixedSubtickSimulator, IN_BACK, IN_DUCK, IN_FORWARD,
     IN_JUMP, IN_MOVELEFT, IN_MOVERIGHT, IN_SPEED, IN_USE, PlayerCmd, WorldTrace,
 };
+use goldsrc_formats::ir::CollisionModel;
 
 use crate::camera::SpectatorCamera;
 

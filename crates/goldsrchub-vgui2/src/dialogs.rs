@@ -106,20 +106,90 @@ impl Default for VguiDialogsModel {
 
 fn default_cs16_bind_rows() -> Vec<KeyBindRowState> {
     vec![
-        KeyBindRowState { context: "in_game".into(), action: "+forward".into(), label: "Move Forward", trigger: "W".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+back".into(), label: "Move Backward", trigger: "S".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+moveleft".into(), label: "Strafe Left", trigger: "A".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+moveright".into(), label: "Strafe Right", trigger: "D".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+jump".into(), label: "Jump", trigger: "Space".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+duck".into(), label: "Duck", trigger: "ControlLeft".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+attack".into(), label: "Primary Fire", trigger: "Mouse1".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+attack2".into(), label: "Secondary Fire", trigger: "Mouse2".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+reload".into(), label: "Reload", trigger: "R".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+use".into(), label: "Use Item", trigger: "E".into() },
-        KeyBindRowState { context: "in_game".into(), action: "drop".into(), label: "Drop Weapon", trigger: "G".into() },
-        KeyBindRowState { context: "in_game".into(), action: "buy".into(), label: "Buy Menu", trigger: "B".into() },
-        KeyBindRowState { context: "in_game".into(), action: "chooseteam".into(), label: "Choose Team", trigger: "M".into() },
-        KeyBindRowState { context: "in_game".into(), action: "+showscores".into(), label: "Scoreboard", trigger: "Tab".into() },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+forward".into(),
+            label: "Move Forward",
+            trigger: "W".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+back".into(),
+            label: "Move Backward",
+            trigger: "S".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+moveleft".into(),
+            label: "Strafe Left",
+            trigger: "A".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+moveright".into(),
+            label: "Strafe Right",
+            trigger: "D".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+jump".into(),
+            label: "Jump",
+            trigger: "Space".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+duck".into(),
+            label: "Duck",
+            trigger: "ControlLeft".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+attack".into(),
+            label: "Primary Fire",
+            trigger: "Mouse1".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+attack2".into(),
+            label: "Secondary Fire",
+            trigger: "Mouse2".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+reload".into(),
+            label: "Reload",
+            trigger: "R".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+use".into(),
+            label: "Use Item",
+            trigger: "E".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "drop".into(),
+            label: "Drop Weapon",
+            trigger: "G".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "buy".into(),
+            label: "Buy Menu",
+            trigger: "B".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "chooseteam".into(),
+            label: "Choose Team",
+            trigger: "M".into(),
+        },
+        KeyBindRowState {
+            context: "in_game".into(),
+            action: "+showscores".into(),
+            label: "Scoreboard",
+            trigger: "Tab".into(),
+        },
     ]
 }
 
@@ -484,11 +554,41 @@ pub fn spawn_vgui_dialogs_system(
             ..default()
         })
         .with_children(|tabs| {
-            spawn_dialog_button(tabs, &schemes, font.clone(), "Keyboard", DialogButtonAction::SelectOptionsTab(OptionsTab::Keyboard));
-            spawn_dialog_button(tabs, &schemes, font.clone(), "Mouse", DialogButtonAction::SelectOptionsTab(OptionsTab::Mouse));
-            spawn_dialog_button(tabs, &schemes, font.clone(), "Audio", DialogButtonAction::SelectOptionsTab(OptionsTab::Audio));
-            spawn_dialog_button(tabs, &schemes, font.clone(), "Video", DialogButtonAction::SelectOptionsTab(OptionsTab::Video));
-            spawn_dialog_button(tabs, &schemes, font.clone(), "Multiplayer", DialogButtonAction::SelectOptionsTab(OptionsTab::Multiplayer));
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "Keyboard",
+                DialogButtonAction::SelectOptionsTab(OptionsTab::Keyboard),
+            );
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "Mouse",
+                DialogButtonAction::SelectOptionsTab(OptionsTab::Mouse),
+            );
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "Audio",
+                DialogButtonAction::SelectOptionsTab(OptionsTab::Audio),
+            );
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "Video",
+                DialogButtonAction::SelectOptionsTab(OptionsTab::Video),
+            );
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "Multiplayer",
+                DialogButtonAction::SelectOptionsTab(OptionsTab::Multiplayer),
+            );
         });
 
         body.spawn((
@@ -514,16 +614,76 @@ pub fn spawn_vgui_dialogs_system(
             ..default()
         })
         .with_children(|row| {
-            spawn_dialog_button(row, &schemes, font.clone(), "Rebind...", DialogButtonAction::RebindNextAction);
-            spawn_dialog_button(row, &schemes, font.clone(), "Sens -", DialogButtonAction::SensitivityDelta(-0.5));
-            spawn_dialog_button(row, &schemes, font.clone(), "Sens +", DialogButtonAction::SensitivityDelta(0.5));
-            spawn_dialog_button(row, &schemes, font.clone(), "RawInput", DialogButtonAction::ToggleRawInput);
-            spawn_dialog_button(row, &schemes, font.clone(), "Vol -", DialogButtonAction::VolumeDelta(-0.1));
-            spawn_dialog_button(row, &schemes, font.clone(), "Vol +", DialogButtonAction::VolumeDelta(0.1));
-            spawn_dialog_button(row, &schemes, font.clone(), "Res", DialogButtonAction::CycleResolution);
-            spawn_dialog_button(row, &schemes, font.clone(), "Fullscreen", DialogButtonAction::ToggleFullscreen);
-            spawn_dialog_button(row, &schemes, font.clone(), "RightHand", DialogButtonAction::ToggleRightHand);
-            spawn_dialog_button(row, &schemes, font.clone(), "OK", DialogButtonAction::CloseOptions);
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Rebind...",
+                DialogButtonAction::RebindNextAction,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Sens -",
+                DialogButtonAction::SensitivityDelta(-0.5),
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Sens +",
+                DialogButtonAction::SensitivityDelta(0.5),
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "RawInput",
+                DialogButtonAction::ToggleRawInput,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Vol -",
+                DialogButtonAction::VolumeDelta(-0.1),
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Vol +",
+                DialogButtonAction::VolumeDelta(0.1),
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Res",
+                DialogButtonAction::CycleResolution,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Fullscreen",
+                DialogButtonAction::ToggleFullscreen,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "RightHand",
+                DialogButtonAction::ToggleRightHand,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "OK",
+                DialogButtonAction::CloseOptions,
+            );
         });
     });
 
@@ -563,13 +723,55 @@ pub fn spawn_vgui_dialogs_system(
             ..default()
         })
         .with_children(|row| {
-            spawn_dialog_button(row, &schemes, font.clone(), "< Prev Map", DialogButtonAction::PrevMap);
-            spawn_dialog_button(row, &schemes, font.clone(), "Next Map >", DialogButtonAction::NextMap);
-            spawn_dialog_button(row, &schemes, font.clone(), "Players -", DialogButtonAction::MaxPlayersDelta(-2));
-            spawn_dialog_button(row, &schemes, font.clone(), "Players +", DialogButtonAction::MaxPlayersDelta(2));
-            spawn_dialog_button(row, &schemes, font.clone(), "Toggle LAN", DialogButtonAction::ToggleLan);
-            spawn_dialog_button(row, &schemes, font.clone(), "Start", DialogButtonAction::StartNewGame);
-            spawn_dialog_button(row, &schemes, font.clone(), "Cancel", DialogButtonAction::CancelCreateGame);
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "< Prev Map",
+                DialogButtonAction::PrevMap,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Next Map >",
+                DialogButtonAction::NextMap,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Players -",
+                DialogButtonAction::MaxPlayersDelta(-2),
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Players +",
+                DialogButtonAction::MaxPlayersDelta(2),
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Toggle LAN",
+                DialogButtonAction::ToggleLan,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Start",
+                DialogButtonAction::StartNewGame,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Cancel",
+                DialogButtonAction::CancelCreateGame,
+            );
         });
     });
 
@@ -594,12 +796,48 @@ pub fn spawn_vgui_dialogs_system(
             ..default()
         })
         .with_children(|tabs| {
-            spawn_dialog_button(tabs, &schemes, font.clone(), "Internet", DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Internet));
-            spawn_dialog_button(tabs, &schemes, font.clone(), "Favorites", DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Favorites));
-            spawn_dialog_button(tabs, &schemes, font.clone(), "History", DialogButtonAction::SelectBrowserTab(ServerBrowserTab::History));
-            spawn_dialog_button(tabs, &schemes, font.clone(), "Spectate", DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Spectate));
-            spawn_dialog_button(tabs, &schemes, font.clone(), "LAN", DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Lan));
-            spawn_dialog_button(tabs, &schemes, font.clone(), "Friends", DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Friends));
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "Internet",
+                DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Internet),
+            );
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "Favorites",
+                DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Favorites),
+            );
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "History",
+                DialogButtonAction::SelectBrowserTab(ServerBrowserTab::History),
+            );
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "Spectate",
+                DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Spectate),
+            );
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "LAN",
+                DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Lan),
+            );
+            spawn_dialog_button(
+                tabs,
+                &schemes,
+                font.clone(),
+                "Friends",
+                DialogButtonAction::SelectBrowserTab(ServerBrowserTab::Friends),
+            );
         });
 
         body.spawn((
@@ -623,10 +861,34 @@ pub fn spawn_vgui_dialogs_system(
             ..default()
         })
         .with_children(|row| {
-            spawn_dialog_button(row, &schemes, font.clone(), "Refresh", DialogButtonAction::RefreshServers);
-            spawn_dialog_button(row, &schemes, font.clone(), "Filters", DialogButtonAction::ToggleFilterNonEmpty);
-            spawn_dialog_button(row, &schemes, font.clone(), "Connect", DialogButtonAction::ConnectSelectedServer);
-            spawn_dialog_button(row, &schemes, font.clone(), "Close", DialogButtonAction::CloseServerBrowser);
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Refresh",
+                DialogButtonAction::RefreshServers,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Filters",
+                DialogButtonAction::ToggleFilterNonEmpty,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Connect",
+                DialogButtonAction::ConnectSelectedServer,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Close",
+                DialogButtonAction::CloseServerBrowser,
+            );
         });
     });
 
@@ -665,8 +927,20 @@ pub fn spawn_vgui_dialogs_system(
             ..default()
         })
         .with_children(|row| {
-            spawn_dialog_button(row, &schemes, font.clone(), "Mute / Unmute", DialogButtonAction::ToggleMuteFirstPlayer);
-            spawn_dialog_button(row, &schemes, font, "Close", DialogButtonAction::ClosePlayerList);
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font.clone(),
+                "Mute / Unmute",
+                DialogButtonAction::ToggleMuteFirstPlayer,
+            );
+            spawn_dialog_button(
+                row,
+                &schemes,
+                font,
+                "Close",
+                DialogButtonAction::ClosePlayerList,
+            );
         });
     });
 }
@@ -696,10 +970,7 @@ pub fn update_vgui_dialogs_system(
     )>,
     mut btn_q: Query<(&Interaction, &mut VguiDialogButton, &mut BackgroundColor)>,
 ) {
-    fn set_vis<F: bevy::ecs::query::QueryFilter>(
-        q: &mut Query<&mut Visibility, F>,
-        open: bool,
-    ) {
+    fn set_vis<F: bevy::ecs::query::QueryFilter>(q: &mut Query<&mut Visibility, F>, open: bool) {
         let target = if open {
             Visibility::Inherited
         } else {
@@ -1000,7 +1271,10 @@ pub fn update_vgui_dialogs_system(
                 CsTeam::Spectator => "Spec",
                 CsTeam::Unassigned => "Unassigned",
             };
-            lines.push(format!("{:<20} {:<11} {:<6} Active", name, team, match_vm.local_frags));
+            lines.push(format!(
+                "{:<20} {:<11} {:<6} Active",
+                name, team, match_vm.local_frags
+            ));
         } else {
             for p in &match_vm.players {
                 let team = match p.team {

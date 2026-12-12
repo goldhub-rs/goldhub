@@ -32,7 +32,10 @@ impl KeyBindingsResource {
     pub fn load_from_manifest(&mut self) -> Result<(), String> {
         let Some(path) = find_bindings_manifest_path() else {
             self.seed_fallback_defaults();
-            return Err("manifests/cstrike/bindings.kdl not found; using built-in CS 1.6 defaults".to_string());
+            return Err(
+                "manifests/cstrike/bindings.kdl not found; using built-in CS 1.6 defaults"
+                    .to_string(),
+            );
         };
         let graph = InputBindingsGraph::from_file(&path)
             .map_err(|err| format!("Failed to parse {}: {err}", path.display()))?;

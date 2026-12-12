@@ -243,26 +243,26 @@ impl Plugin for HudPlugin {
                     text_channels::update_cs_game_rules_system,
                     text_channels::process_hud_print_events_system
                         .after(text_channels::update_cs_game_rules_system),
-                text_channels::update_client_hud_messages_system,
-                text_channels::update_console_and_dev_hud_system,
-                text_channels::update_buy_menu_system,
-                text_channels::update_hud_target_status_system,
-                text_channels::update_hud_tutor_system,
-                update_hud_health_armor_system,
-                update_hud_ammo_system,
-                update_hud_flashlight_system,
-                update_hud_money_system,
-                update_hud_scenario_system,
-                update_hud_timer_system.after(text_channels::update_cs_game_rules_system),
-                update_hud_weapon_menu_system,
-                update_hud_bartime_and_flash_system,
-                update_hud_pickup_history_system,
-                update_hud_death_notice_system,
-                update_hud_nightvision_system,
-                update_dynamic_crosshair_system,
-                hide_ingame_hud_on_esc_system,
-            ),
-        );
+                    text_channels::update_client_hud_messages_system,
+                    text_channels::update_console_and_dev_hud_system,
+                    text_channels::update_buy_menu_system,
+                    text_channels::update_hud_target_status_system,
+                    text_channels::update_hud_tutor_system,
+                    update_hud_health_armor_system,
+                    update_hud_ammo_system,
+                    update_hud_flashlight_system,
+                    update_hud_money_system,
+                    update_hud_scenario_system,
+                    update_hud_timer_system.after(text_channels::update_cs_game_rules_system),
+                    update_hud_weapon_menu_system,
+                    update_hud_bartime_and_flash_system,
+                    update_hud_pickup_history_system,
+                    update_hud_death_notice_system,
+                    update_hud_nightvision_system,
+                    update_dynamic_crosshair_system,
+                    hide_ingame_hud_on_esc_system,
+                ),
+            );
         app.add_systems(
             Update,
             text_channels::update_console_scroll_system
@@ -2995,7 +2995,11 @@ fn update_hud_scenario_system(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::type_complexity
+)]
 fn update_hud_ammo_system(
     time_opt: Option<Res<Time>>,
     mut fade_state: Local<HudAmmoFadeState>,
@@ -3051,7 +3055,9 @@ fn update_hud_ammo_system(
     let dt = time_opt.as_ref().map_or(0.0, |t| t.delta_secs());
     let changed = fade_state.prev_weapon.is_some_and(|w| w != weapon_id)
         || fade_state.prev_clip.is_some_and(|c| c != vm.active_clip)
-        || fade_state.prev_reserve.is_some_and(|r| r != vm.active_reserve);
+        || fade_state
+            .prev_reserve
+            .is_some_and(|r| r != vm.active_reserve);
     if changed {
         fade_state.ammo_fade = 2.0;
     }
@@ -3210,48 +3216,47 @@ fn update_hud_bartime_and_flash_system(
     }
     let win_h = windows.get_single().map_or(768.0, Window::height);
     let engine_size = text_channels::HudFontResources::engine_em_size_for_height(win_h);
-    let localized_msg = feed.center_message.as_ref().map(|(raw, _)| {
-        loc_opt
-            .as_deref()
-            .map_or(raw.as_str(), |l| l.tr(raw))
-    });
+    let localized_msg = feed
+        .center_message
+        .as_ref()
+        .map(|(raw, _)| loc_opt.as_deref().map_or(raw.as_str(), |l| l.tr(raw)));
 
-        for (mut txt, mut font, mut vis) in &mut msg_query {
-            if let Some(localized) = localized_msg {
-                if **txt != localized {
-                    (**txt) = localized.to_string();
-                }
-                if (font.font_size - engine_size).abs() > f32::EPSILON {
-                    font.font_size = engine_size;
-                }
-                *vis = Visibility::Inherited;
-            } else {
-                *vis = Visibility::Hidden;
+    for (mut txt, mut font, mut vis) in &mut msg_query {
+        if let Some(localized) = localized_msg {
+            if **txt != localized {
+                (**txt) = localized.to_string();
             }
-        }
-        for (mut txt, mut font, mut vis) in &mut outline_query {
-            if let Some(localized) = localized_msg {
-                if **txt != localized {
-                    (**txt) = localized.to_string();
-                }
-                if (font.font_size - engine_size).abs() > f32::EPSILON {
-                    font.font_size = engine_size;
-                }
-                *vis = Visibility::Inherited;
-            } else {
-                *vis = Visibility::Hidden;
+            if (font.font_size - engine_size).abs() > f32::EPSILON {
+                font.font_size = engine_size;
             }
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
         }
+    }
+    for (mut txt, mut font, mut vis) in &mut outline_query {
+        if let Some(localized) = localized_msg {
+            if **txt != localized {
+                (**txt) = localized.to_string();
+            }
+            if (font.font_size - engine_size).abs() > f32::EPSILON {
+                font.font_size = engine_size;
+            }
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
 
-        let alpha = vm.flash_alpha.clamp(0.0, 1.0);
-        for (mut bg, mut vis) in &mut flash_query {
-            if alpha > 0.002 {
-                bg.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
-                *vis = Visibility::Inherited;
-            } else {
-                *vis = Visibility::Hidden;
-            }
+    let alpha = vm.flash_alpha.clamp(0.0, 1.0);
+    for (mut bg, mut vis) in &mut flash_query {
+        if alpha > 0.002 {
+            bg.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
         }
+    }
 }
 
 /// Updates right-side weapon / ammo / equipment pickup history stack (`CHudHistoryResource` parity).

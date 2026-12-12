@@ -102,12 +102,46 @@ pub fn decode_vdf_bytes(bytes: &[u8]) -> String {
     String::from_utf8_lossy(stripped).into_owned()
 }
 
+/// Maximum allowed `{ ... }` block nesting depth in VDF files to prevent stack overflow.
+pub const MAX_VDF_DEPTH: usize = 64;
+
+/// Errors returned when parsing a VDF / KeyValues document fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VdfParseError {
+    /// Block nesting exceeded [`MAX_VDF_DEPTH`].
+    MaxDepthExceeded { max_depth: usize },
+}
+
+impl std::fmt::Display for VdfParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MaxDepthExceeded { max_depth } => {
+                write!(f, "VDF nesting depth exceeded maximum of {max_depth}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for VdfParseError {}
+
+/// Parses a VDF / `.res` string into a list of top-level `VdfNode`s, returning an error
+/// if block nesting exceeds [`MAX_VDF_DEPTH`].
+pub fn try_parse_vdf(input: &str) -> Result<Vec<VdfNode>, VdfParseError> {
+    let tokens = tokenize_vdf(input);
+    let mut idx = 0;
+    parse_block(&tokens, &mut idx, false, 0)
+}
+
 /// Parses a VDF / `.res` string into a list of top-level `VdfNode`s.
 #[must_use]
 pub fn parse_vdf(input: &str) -> Vec<VdfNode> {
-    let tokens = tokenize_vdf(input);
-    let mut idx = 0;
-    parse_block(&tokens, &mut idx, false)
+    match try_parse_vdf(input) {
+        Ok(nodes) => nodes,
+        Err(err) => {
+            tracing::warn!(%err, "Failed to parse VDF document");
+            Vec::new()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +236,17 @@ fn tokenize_vdf(input: &str) -> Vec<Token> {
     tokens
 }
 
-fn parse_block(tokens: &[Token], idx: &mut usize, stop_at_rbrace: bool) -> Vec<VdfNode> {
+fn parse_block(
+    tokens: &[Token],
+    idx: &mut usize,
+    stop_at_rbrace: bool,
+    depth: usize,
+) -> Result<Vec<VdfNode>, VdfParseError> {
+    if depth > MAX_VDF_DEPTH {
+        return Err(VdfParseError::MaxDepthExceeded {
+            max_depth: MAX_VDF_DEPTH,
+        });
+    }
     let mut nodes = Vec::new();
     while *idx < tokens.len() {
         match &tokens[*idx] {
@@ -215,7 +259,7 @@ fn parse_block(tokens: &[Token], idx: &mut usize, stop_at_rbrace: bool) -> Vec<V
             Token::LBrace => {
                 // Unexpected leading brace; consume block cleanly
                 *idx += 1;
-                let _ = parse_block(tokens, idx, true);
+                let _ = parse_block(tokens, idx, true, depth + 1)?;
             }
             Token::Atom(key) => {
                 *idx += 1;
@@ -225,7 +269,7 @@ fn parse_block(tokens: &[Token], idx: &mut usize, stop_at_rbrace: bool) -> Vec<V
                 match &tokens[*idx] {
                     Token::LBrace => {
                         *idx += 1;
-                        let children = parse_block(tokens, idx, true);
+                        let children = parse_block(tokens, idx, true, depth + 1)?;
                         nodes.push(VdfNode {
                             key: key.clone(),
                             value: VdfValue::Block(children),
@@ -256,7 +300,7 @@ fn parse_block(tokens: &[Token], idx: &mut usize, stop_at_rbrace: bool) -> Vec<V
             }
         }
     }
-    nodes
+    Ok(nodes)
 }
 
 /// Resolves a relative game resource path across `search_paths` and sibling `platform/` directory.

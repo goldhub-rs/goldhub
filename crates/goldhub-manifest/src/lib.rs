@@ -143,14 +143,20 @@ context "in_game" {
         let valve_manifest = GamePackageManifest::from_file(&manifests_dir.join("valve/game.toml"))
             .expect("manifests/valve/game.toml should parse and validate");
         assert_eq!(valve_manifest.package.id, "valve.hl");
-        assert_eq!(valve_manifest.environment.mount_point, PathBuf::from("valve"));
+        assert_eq!(
+            valve_manifest.environment.mount_point,
+            PathBuf::from("valve")
+        );
         assert!(valve_manifest.environment.base.is_none());
 
         let cs_manifest = GamePackageManifest::from_file(&manifests_dir.join("cstrike/game.toml"))
             .expect("manifests/cstrike/game.toml should parse and validate");
         assert_eq!(cs_manifest.package.id, "valve.cstrike");
         assert_eq!(cs_manifest.environment.base.as_deref(), Some("valve.hl"));
-        assert_eq!(cs_manifest.environment.mount_point, PathBuf::from("cstrike"));
+        assert_eq!(
+            cs_manifest.environment.mount_point,
+            PathBuf::from("cstrike")
+        );
         assert!(cs_manifest.environment.priority > valve_manifest.environment.priority);
 
         let bindings = InputBindingsGraph::from_file(&manifests_dir.join("cstrike/bindings.kdl"))
@@ -159,8 +165,14 @@ context "in_game" {
         assert_eq!(bindings.action_for_trigger("key:B"), Some("buy"));
         assert_eq!(bindings.action_for_trigger("key:Tab"), Some("+showscores"));
         assert_eq!(bindings.action_for_trigger("key:E"), Some("+use"));
-        assert_eq!(bindings.action_for_trigger("key:Backquote"), Some("toggleconsole"));
-        assert_eq!(bindings.action_for_trigger("key:Escape"), Some("cancelselect"));
+        assert_eq!(
+            bindings.action_for_trigger("key:Backquote"),
+            Some("toggleconsole")
+        );
+        assert_eq!(
+            bindings.action_for_trigger("key:Escape"),
+            Some("cancelselect")
+        );
         assert_eq!(bindings.action_for_trigger("key:1"), Some("slot1"));
         assert_eq!(bindings.action_for_trigger("key:0"), Some("slot10"));
         assert_eq!(bindings.action_for_trigger("mouse:Left"), Some("+attack"));

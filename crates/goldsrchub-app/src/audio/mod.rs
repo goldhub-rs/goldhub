@@ -22,9 +22,6 @@ pub const DEFAULT_GAME_DIRS: &[&str] = &[
     "assets/valve",
     "../CS16/cstrike",
     "../CS16/valve",
-    "C:/Games/CS 1.6 GoldClient/cstrike",
-    "C:/Games/CS 1.6 GoldClient/valve",
-    "C:/Games/CS 1.6 GoldClient/cstrike_downloads",
 ];
 
 /// Collects candidate game search directories in priority order:
@@ -390,7 +387,6 @@ pub fn footstep_sound_system(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn test_collect_game_search_dirs_contains_defaults() {
@@ -405,8 +401,12 @@ mod tests {
     fn test_audio_bank_loads_real_sound() {
         let mut bank = GoldSrcAudioBank::default();
         let mut audio_assets = Assets::<AudioSource>::default();
-        let handle = bank.get_or_load_sound("player/pl_step1.wav", &[], &mut audio_assets);
-        if Path::new("C:/Games/CS 1.6 GoldClient/cstrike/sound/player/pl_step1.wav").exists() {
+        let dirs = collect_game_search_dirs(&[]);
+        let handle = bank.get_or_load_sound("player/pl_step1.wav", &dirs, &mut audio_assets);
+        if dirs
+            .iter()
+            .any(|d| d.join("sound/player/pl_step1.wav").exists())
+        {
             assert!(
                 handle.is_some(),
                 "Expected pl_step1.wav to be resolved and cached"

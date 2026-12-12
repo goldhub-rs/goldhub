@@ -509,8 +509,9 @@ pub fn update_ingame_menus_system(
     }
 
     let show_buy = *conn_state == ConnectionState::Connected && buy_menu.is_open();
-    let show_tc =
-        *conn_state == ConnectionState::Connected && !show_buy && *team_class != VguiTeamClassState::Closed;
+    let show_tc = *conn_state == ConnectionState::Connected
+        && !show_buy
+        && *team_class != VguiTeamClassState::Closed;
     let is_visible = show_buy || show_tc;
 
     for mut vis in &mut ui_sets.p0() {
@@ -808,10 +809,12 @@ pub fn update_ingame_info_panel_system(
     )>,
 ) {
     let show_buy = *conn_state == ConnectionState::Connected && buy_menu.is_open();
-    let show_team =
-        *conn_state == ConnectionState::Connected && !show_buy && *team_class == VguiTeamClassState::TeamMenu;
-    let show_class =
-        *conn_state == ConnectionState::Connected && !show_buy && *team_class == VguiTeamClassState::ClassMenu;
+    let show_team = *conn_state == ConnectionState::Connected
+        && !show_buy
+        && *team_class == VguiTeamClassState::TeamMenu;
+    let show_class = *conn_state == ConnectionState::Connected
+        && !show_buy
+        && *team_class == VguiTeamClassState::ClassMenu;
     let show_info =
         show_team || show_class || (show_buy && buy_menu.category != VguiBuyCategory::Main);
     let (sw, sh) = windows

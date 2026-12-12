@@ -328,10 +328,7 @@ fn load_font_bytes(
 
 /// Unpacks `fonts.wad` (`QFONT`) plus `Tahoma` (UI), `Verdana Bold` (`EngineFont`), and `Trebuchet MS Bold` (`CreditsFont`/DHUD).
 #[must_use]
-pub fn load_hud_fonts(
-    search_paths: &HudSearchPaths,
-    fonts: &mut Assets<Font>,
-) -> HudFontResources {
+pub fn load_hud_fonts(search_paths: &HudSearchPaths, fonts: &mut Assets<Font>) -> HudFontResources {
     let ui_font = load_font_bytes(
         search_paths,
         &[
@@ -1453,11 +1450,7 @@ fn spawn_console_drawer(commands: &mut Commands, font: Handle<Font>) {
                             },
                         ))
                         .with_children(|thumb| {
-                            spawn_hud_bevel_borders(
-                                thumb,
-                                border_bright,
-                                border_dark,
-                            );
+                            spawn_hud_bevel_borders(thumb, border_bright, border_dark);
                         });
                 });
                 sb.spawn((

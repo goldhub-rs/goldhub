@@ -556,13 +556,7 @@ pub fn spawn_model_submesh_children(
 }
 
 /// Default root directories for locating CS 1.6 game assets.
-const DEFAULT_ROOTS: &[&str] = &[
-    "C:/Games/CS 1.6 GoldClient/cstrike",
-    "C:/Program Files (x86)/Steam/steamapps/common/Half-Life/cstrike",
-    "C:/Games/Counter-Strike 1.6/cstrike",
-    "D:/Games/CS 1.6/cstrike",
-    "assets",
-];
+const DEFAULT_ROOTS: &[&str] = &["cstrike", "valve", "assets"];
 
 /// Resolves a relative GoldSrc model path across search paths and default locations.
 fn resolve_model_file_path(model_name: &str, search_paths: &GameSearchPaths) -> Option<PathBuf> {
