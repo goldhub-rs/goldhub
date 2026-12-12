@@ -131,7 +131,7 @@ impl WorldTrace for CachedWorldCollision {
 pub type LevelCollisionResource = CachedWorldCollision;
 
 /// Fallback world collision when no BSP map is loaded (infinite floor at Z = 0).
-struct FallbackFlatWorld;
+pub(super) struct FallbackFlatWorld;
 
 impl WorldTrace for FallbackFlatWorld {
     fn trace_player_hull(

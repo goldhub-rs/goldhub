@@ -69,6 +69,50 @@ impl CsServerRules {
     }
 }
 
+impl goldsrc_engine_api::GameRules for CsServerRules {
+    fn game_name(&self) -> &'static str {
+        "Counter-Strike 1.6"
+    }
+
+    fn on_round_start(&mut self) {
+        let freeze_time = self.fsm.rules.freeze_time;
+        let round_time_limit = self.fsm.rules.round_time_limit;
+        self.fsm.rules.state = if freeze_time > 0.0 {
+            RoundState::FreezeTime
+        } else {
+            RoundState::RoundLive
+        };
+        self.fsm.rules.round_timer = if freeze_time > 0.0 {
+            freeze_time
+        } else {
+            round_time_limit
+        };
+        self.fsm.rules.round_terminating = false;
+        self.fsm.rules.last_outcome = None;
+        self.round_restart_pending = false;
+    }
+
+    fn update_round(&mut self, dt: f32) {
+        self.fsm.rules.step(dt);
+    }
+
+    fn is_friendly_fire_enabled(&self) -> bool {
+        self.fsm.rules.friendly_fire
+    }
+
+    fn can_player_buy(&self, _player_id: u32) -> bool {
+        match self.fsm.rules.state {
+            RoundState::FreezeTime => true,
+            RoundState::RoundLive => {
+                let elapsed =
+                    (self.fsm.rules.round_time_limit - self.fsm.rules.round_timer).max(0.0);
+                elapsed <= self.fsm.rules.buy_time
+            }
+            _ => false,
+        }
+    }
+}
+
 /// ReGameDLL `CHalfLifeMultiplay::SelectDefaultTeam` auto-assign team balancer.
 ///
 /// Balances by player count first, then by fewer wins (losing team gets the recruit),

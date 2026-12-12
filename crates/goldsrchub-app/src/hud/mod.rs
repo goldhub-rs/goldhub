@@ -3,6 +3,7 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use goldsrc_engine_api::UiBackend;
 use goldsrc_game_cstrike::{BuyItem, CsTeam, WeaponId, get_weapon_def};
 
 pub use goldsrchub_hud::{
@@ -36,6 +37,7 @@ impl Plugin for HudPlugin {
             app.insert_resource(HudSearchPaths(sp.dirs));
         }
         app.init_resource::<BuyMenuState>();
+        app.init_resource::<radar::HudRadarBackend>();
         app.add_event::<RoundResetEvent>();
         app.add_plugins(goldsrchub_hud::HudPlugin);
         app.add_systems(
@@ -54,6 +56,7 @@ impl Plugin for HudPlugin {
                 process_hud_cvar_commands_system,
                 forward_hud_round_reset_system,
                 play_hud_audio_events_system,
+                sync_radar_backend_system,
             ),
         );
     }
@@ -302,6 +305,21 @@ fn sync_hud_to_buy_menu_system(bridge: Res<HudBuyMenuBridge>, mut buy_menu: ResM
             buy_menu.category = mapped;
         }
     }
+}
+
+fn sync_radar_backend_system(
+    windows: Query<&Window>,
+    radar_buf: Res<radar::RadarDialBuffer>,
+    mut backend: ResMut<radar::HudRadarBackend>,
+) {
+    let (w, h) = windows.get_single().map_or((1024, 768), |win| {
+        (win.physical_width(), win.physical_height())
+    });
+    backend.begin_frame(w, h);
+    for marker in &radar_buf.markers {
+        backend.draw_radar_marker(marker);
+    }
+    backend.end_frame();
 }
 
 fn process_hud_buy_requests_system(

@@ -415,14 +415,14 @@ pub(super) fn emit_surface_impact_fx(
     // Dual-material border projection (e.g. world metal vent trim + rendermode=4 grate submodel)
     if let Some(index) = decal_faces_ref {
         for &(adj_model_idx, adj_attach, adj_kind) in border_targets {
-            crate::sprite::try_spawn_clipped_surface_decal(
+            spawn_surface_decal(
                 commands,
                 hit_pos,
                 hit_normal,
                 adj_kind,
                 adj_attach,
                 adj_model_idx,
-                index,
+                Some(index),
                 sprite_store,
                 &audio.search_paths,
                 &mut vfx.images,

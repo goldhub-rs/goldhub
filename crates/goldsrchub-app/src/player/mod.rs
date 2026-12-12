@@ -18,8 +18,8 @@ pub use camera_fx::{
 pub use collision::{CachedWorldCollision, LevelCollisionResource};
 pub use damage::PlayerController;
 pub use movement::{
-    ZoneQueries, handle_round_reset_player_system, parse_first_player_spawn,
-    parse_player_spawn_for_team, player_movement_system,
+    ZoneQueries, fixed_server_rules_sma_tick, handle_round_reset_player_system,
+    parse_first_player_spawn, parse_player_spawn_for_team, player_movement_system,
 };
 
 use bevy::prelude::*;
@@ -31,7 +31,10 @@ impl Plugin for PlayerPlugin {
         app.init_resource::<CameraControlMode>();
         app.init_resource::<CameraPerspective>();
         app.init_resource::<LevelCollisionResource>();
+        app.init_resource::<goldsrc_server_cstrike::CsServerRules>();
+        app.init_resource::<goldsrc_server_cstrike::HubSimBlackboardRes>();
         app.add_systems(Startup, camera_fx::setup_speedometer_hud);
+        app.add_systems(FixedUpdate, fixed_server_rules_sma_tick);
         app.add_systems(
             Update,
             (

@@ -30,6 +30,8 @@ blake3 = "1.5"
 zerocopy = { version = "0.8", features = ["derive"] }
 bytemuck = { version = "1.21", features = ["derive"] }
 proptest = "1.6"
+dhat = "0.3"
+criterion = { version = "0.5", features = ["html_reports"] }
 bevy = { version = "0.15", default-features = false, features = [
     "bevy_winit",
     "bevy_render",
@@ -90,18 +92,18 @@ flatasset-mesh = { path = "../FlatFormats.rs/flat-formats-asset/crates/flatasset
 flatasset-world = { path = "../FlatFormats.rs/flat-formats-asset/crates/flatasset-world" }
 flatasset-audio = { path = "../FlatFormats.rs/flat-formats-asset/crates/flatasset-audio" }
 
+[patch."https://github.com/ulquiorracode/stitch-rs.git"]
+stitch-core = { path = "../stitch-rs/stitch-framework/crates/stitch-core" }
+
 [patch."https://github.com/stitch-rs/stitch-framework.git"]
 stitch-core = { path = "../stitch-rs/stitch-framework/crates/stitch-core" }
-stitch-macros = { path = "../stitch-rs/stitch-framework/crates/stitch-macros" }
 
 [patch."https://github.com/stitch-rs/stitch-data.git"]
 stitch-data-core = { path = "../stitch-rs/stitch-data/crates/stitch-data-core" }
 stitch-data-layout = { path = "../stitch-rs/stitch-data/crates/stitch-data-layout" }
-stitch-data = { path = "../stitch-rs/stitch-data/crates/stitch-data" }
 
 [patch."https://github.com/stitch-rs/stitch-wire.git"]
 stitch-wire-core = { path = "../stitch-rs/stitch-wire/crates/stitch-wire-core" }
-stitch-wire = { path = "../stitch-rs/stitch-wire/crates/stitch-wire" }
 
 [patch."https://github.com/ulquiorracode/wire-ring-rs.git"]
 wire-ring-core = { path = "../wire-ring-rs/crates/wire-ring-core" }

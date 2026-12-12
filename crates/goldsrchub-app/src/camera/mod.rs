@@ -10,8 +10,114 @@ pub struct SpectatorCameraPlugin;
 
 impl Plugin for SpectatorCameraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (spectator_camera_movement, cursor_grab_system));
+        app.init_resource::<ActiveCameraFrustum>().add_systems(
+            Update,
+            (
+                spectator_camera_movement,
+                cursor_grab_system,
+                update_camera_frustum_system,
+            ),
+        );
     }
+}
+
+/// Six inward-facing frustum planes `(nx, ny, nz, d)` for fast CPU AABB culling.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrustumPlanes {
+    pub planes: [Vec4; 6],
+}
+
+impl FrustumPlanes {
+    /// Extracts 6 inward-facing frustum planes from camera basis and perspective parameters.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn from_camera(
+        origin: Vec3,
+        forward: Vec3,
+        right: Vec3,
+        up: Vec3,
+        fov_y: f32,
+        aspect: f32,
+        near: f32,
+        far: f32,
+    ) -> Self {
+        let fwd = forward.normalize_or_zero();
+        let r = right.normalize_or_zero();
+        let u = up.normalize_or_zero();
+        let half_v = (fov_y * 0.5).tan().max(1e-4);
+        let half_h = (half_v * aspect.max(1e-4)).max(1e-4);
+
+        let make_plane = |n: Vec3, pt: Vec3| -> Vec4 {
+            let nn = n.normalize_or_zero();
+            Vec4::new(nn.x, nn.y, nn.z, -nn.dot(pt))
+        };
+
+        let near_p = make_plane(fwd, origin + fwd * near);
+        let far_p = make_plane(-fwd, origin + fwd * far);
+        let right_p = make_plane(u.cross(fwd + r * half_h), origin);
+        let left_p = make_plane((fwd - r * half_h).cross(u), origin);
+        let top_p = make_plane((fwd + u * half_v).cross(r), origin);
+        let bottom_p = make_plane(r.cross(fwd - u * half_v), origin);
+
+        Self {
+            planes: [near_p, far_p, right_p, left_p, top_p, bottom_p],
+        }
+    }
+
+    /// Returns `true` if the axis-aligned bounding box `[mins, maxs]` intersects or lies inside the frustum.
+    #[inline]
+    #[must_use]
+    pub fn intersects_aabb(&self, mins: Vec3, maxs: Vec3) -> bool {
+        for p in &self.planes {
+            let n = p.truncate();
+            let px = if n.x >= 0.0 { maxs.x } else { mins.x };
+            let py = if n.y >= 0.0 { maxs.y } else { mins.y };
+            let pz = if n.z >= 0.0 { maxs.z } else { mins.z };
+            if n.x * px + n.y * py + n.z * pz + p.w < 0.0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Cached active camera frustum for CPU PVS + frustum culling.
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct ActiveCameraFrustum {
+    pub planes: FrustumPlanes,
+    pub camera_pos: Vec3,
+    pub valid: bool,
+}
+
+/// Updates `ActiveCameraFrustum` from the primary `Camera3d`.
+pub fn update_camera_frustum_system(
+    mut frustum: ResMut<ActiveCameraFrustum>,
+    camera_query: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
+) {
+    let Ok((gt, proj)) = camera_query.get_single() else {
+        frustum.valid = false;
+        return;
+    };
+    let (fov, aspect, near, far) = match proj {
+        Projection::Perspective(p) => (p.fov, p.aspect_ratio, p.near, p.far),
+        Projection::Orthographic(_) => {
+            frustum.valid = false;
+            return;
+        }
+    };
+    let origin = gt.translation();
+    frustum.camera_pos = origin;
+    frustum.planes = FrustumPlanes::from_camera(
+        origin,
+        gt.forward().as_vec3(),
+        gt.right().as_vec3(),
+        gt.up().as_vec3(),
+        fov,
+        aspect,
+        near,
+        far,
+    );
+    frustum.valid = true;
 }
 
 /// Spectator camera controller component.

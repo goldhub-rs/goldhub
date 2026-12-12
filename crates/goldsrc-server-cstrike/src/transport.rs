@@ -103,6 +103,57 @@ impl ServerTransport for InProcessTransport {
     }
 }
 
+impl goldsrc_engine_api::ServerTransport for InProcessTransport {
+    fn send_to(
+        &mut self,
+        addr: &str,
+        data: &[u8],
+    ) -> Result<usize, goldsrc_engine_api::TransportError> {
+        let client_id = addr
+            .parse::<u32>()
+            .unwrap_or_else(|_| stitch_core::fnv1a_64(addr.as_bytes()) as u32);
+        if write_framed(&mut self.s2c_tx, client_id, data) {
+            Ok(data.len())
+        } else {
+            self.dropped_s2c_packets = self.dropped_s2c_packets.saturating_add(1);
+            Err(goldsrc_engine_api::TransportError::WouldBlock)
+        }
+    }
+
+    fn recv_from(
+        &mut self,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, u32)>, goldsrc_engine_api::TransportError> {
+        if self.c2s_rx.available_read() < HEADER_BYTES {
+            return Ok(None);
+        }
+        let mut header = [0u8; HEADER_BYTES];
+        if self.c2s_rx.read_slice(&mut header) != HEADER_BYTES {
+            return Ok(None);
+        }
+        let client_id = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+        let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        if len > buf.len() {
+            // Drain oversized payload to keep ring framing aligned before returning error.
+            let mut discard = [0u8; 256];
+            let mut remaining = len;
+            while remaining > 0 {
+                let chunk = remaining.min(discard.len());
+                let read = self.c2s_rx.read_slice(&mut discard[..chunk]);
+                if read == 0 {
+                    break;
+                }
+                remaining -= read;
+            }
+            return Err(goldsrc_engine_api::TransportError::BufferTooSmall);
+        }
+        if self.c2s_rx.read_slice(&mut buf[..len]) != len {
+            return Err(goldsrc_engine_api::TransportError::Io);
+        }
+        Ok(Some((len, client_id)))
+    }
+}
+
 /// Bevy resource wrapping the active [`InProcessTransport`].
 #[derive(Resource, Default)]
 pub struct ServerTransportResource {

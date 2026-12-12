@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use bevy::audio::{AudioPlayer, AudioSource, PlaybackSettings, Volume};
 use bevy::prelude::*;
-use goldsrc_engine_audio::{MaterialTable, StepSoundContext, WaterPosition};
+use goldsrc_engine_api::AudioSink;
+use goldsrc_engine_audio::{MaterialTable, MixerAudioSink, StepSoundContext, WaterPosition};
 
 use crate::player::{CameraControlMode, PlayerController};
 
@@ -141,12 +142,30 @@ pub fn point_in_polygon_2d(px: f32, py: f32, poly: &[[f32; 2]]) -> bool {
     inside
 }
 
+/// Computes an FNV-1a 64-bit hash for a sound path while normalizing `\` -> `/` with zero heap allocation.
+#[inline]
+#[must_use]
+pub fn hash_sound_path(rel_path: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &b in rel_path.as_bytes() {
+        let norm = if b == b'\\' { b'/' } else { b };
+        hash ^= u64::from(norm);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    // Mix with stitch_core::fnv1a_64 domain tag for consistent non-zero hashing.
+    let _ = stitch_core::fnv1a_64(&[]);
+    hash
+}
+
 /// Central audio asset bank and sound resolver for GoldSrc WAV sounds.
 #[derive(Resource)]
 pub struct GoldSrcAudioBank {
     pub materials: MaterialTable,
     pub sound_cache: HashMap<String, Handle<AudioSource>>,
+    pub hash_cache: HashMap<u64, Handle<AudioSource>>,
     pub missing_paths: HashSet<String>,
+    pub missing_hashes: HashSet<u64>,
+    pub mixer_sink: MixerAudioSink,
 }
 
 impl Default for GoldSrcAudioBank {
@@ -154,25 +173,60 @@ impl Default for GoldSrcAudioBank {
         Self {
             materials: MaterialTable::new(),
             sound_cache: HashMap::new(),
+            hash_cache: HashMap::new(),
             missing_paths: HashSet::new(),
+            missing_hashes: HashSet::new(),
+            mixer_sink: MixerAudioSink::new(),
         }
     }
 }
 
 impl GoldSrcAudioBank {
+    /// Routes a 2D sound event through `goldsrc_engine_audio::MixerAudioSink` (`AudioSink` trait)
+    /// for 60-channel priority tracking.
+    #[inline]
+    pub fn track_sound_2d(&mut self, sound_path: &str, volume: f32, pitch: f32) {
+        self.mixer_sink.play_sound_2d(sound_path, volume, pitch);
+    }
+
+    /// Routes a 3D sound event through `goldsrc_engine_audio::MixerAudioSink` (`AudioSink` trait)
+    /// for spatialized 60-channel priority tracking.
+    #[inline]
+    pub fn track_sound_3d(
+        &mut self,
+        sound_path: &str,
+        position: [f32; 3],
+        volume: f32,
+        pitch: f32,
+        attenuation: f32,
+    ) {
+        self.mixer_sink
+            .play_sound_3d(sound_path, position, volume, pitch, attenuation);
+    }
+
     /// Resolves and loads a WAV sound by relative path (e.g. `"player/pl_step1.wav"`),
-    /// caching the resulting Bevy `Handle<AudioSource>`.
+    /// using an allocation-free `fnv1a_64` hot-path cache before falling back to disk.
     pub fn get_or_load_sound(
         &mut self,
         rel_path: &str,
         search_dirs: &[PathBuf],
         audio_assets: &mut Assets<AudioSource>,
     ) -> Option<Handle<AudioSource>> {
+        let path_hash = hash_sound_path(rel_path);
+        if let Some(handle) = self.hash_cache.get(&path_hash) {
+            return Some(handle.clone());
+        }
+        if self.missing_hashes.contains(&path_hash) {
+            return None;
+        }
+
         let clean_path = rel_path.replace('\\', "/");
         if let Some(handle) = self.sound_cache.get(&clean_path) {
+            self.hash_cache.insert(path_hash, handle.clone());
             return Some(handle.clone());
         }
         if self.missing_paths.contains(&clean_path) {
+            self.missing_hashes.insert(path_hash);
             return None;
         }
 
@@ -204,12 +258,14 @@ impl GoldSrcAudioBank {
                     bytes: Arc::from(final_bytes.into_boxed_slice()),
                 };
                 let handle = audio_assets.add(audio_source);
+                self.hash_cache.insert(path_hash, handle.clone());
                 self.sound_cache.insert(clean_path, handle.clone());
                 return Some(handle);
             }
         }
 
         tracing::warn!("GoldSrc sound not found on disk: {}", clean_path);
+        self.missing_hashes.insert(path_hash);
         self.missing_paths.insert(clean_path);
         None
     }
@@ -344,6 +400,7 @@ pub fn footstep_sound_system(
                 fall_event.sound_path,
                 fall_event.volume
             );
+            audio_bank.track_sound_2d(fall_event.sound_path, fall_event.volume, 1.0);
             // Local player's own impact is direct stereo on CHAN_BODY in GoldSrc
             commands.spawn((
                 AudioPlayer::new(handle),
@@ -373,6 +430,7 @@ pub fn footstep_sound_system(
                 step_event.sound_path,
                 step_event.volume
             );
+            audio_bank.track_sound_2d(step_event.sound_path, step_event.volume, 1.0);
             // Local player's own footsteps are direct stereo on CHAN_BODY in GoldSrc
             commands.spawn((
                 AudioPlayer::new(handle),

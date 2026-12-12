@@ -1,12 +1,13 @@
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use goldsrc_engine_physics::{
-    IN_BACK, IN_DUCK, IN_FORWARD, IN_JUMP, IN_MOVELEFT, IN_MOVERIGHT, IN_SPEED, IN_USE, PlayerCmd,
-    WorldTrace,
+    BspWorldCollision, EntityCompositeTrace, IN_BACK, IN_DUCK, IN_FORWARD, IN_JUMP, IN_MOVELEFT,
+    IN_MOVERIGHT, IN_SPEED, IN_USE, PlayerCmd, WorldTrace,
 };
+use goldsrc_server_cstrike::{CsServerRules, HubSimBlackboardRes, run_hub_sim_tick};
 
 use super::camera_fx::{CameraControlMode, CameraPerspective};
-use super::collision::{CachedWorldCollision, aabb_overlaps_player_hull};
+use super::collision::{CachedWorldCollision, FallbackFlatWorld, aabb_overlaps_player_hull};
 use super::damage::PlayerController;
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -23,6 +24,7 @@ pub struct ZoneQueries<'w, 's> {
     pub team_menu: Option<Res<'w, crate::vgui2::VguiTeamClassState>>,
     pub buy_menu: Option<Res<'w, crate::combat::buy::BuyMenuState>>,
     pub ui_focus: Option<Res<'w, crate::vgui2::UiFocusState>>,
+    pub conn_state: Option<Res<'w, crate::vgui2::ConnectionState>>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -52,6 +54,8 @@ pub fn player_movement_system(
     mut audio_bank: ResMut<crate::audio::GoldSrcAudioBank>,
     mut audio_sources: ResMut<Assets<AudioSource>>,
     search_paths: Res<crate::audio::GameSearchPaths>,
+    mut sim_bb: ResMut<HubSimBlackboardRes>,
+    mut server_rules: ResMut<CsServerRules>,
 ) {
     if *mode != CameraControlMode::Player {
         return;
@@ -234,8 +238,29 @@ pub fn player_movement_system(
             weapon_select: 0,
         };
 
-        // 3. Advance fixed 128 Hz simulation against cached BSP collision or fallback world
-        collision_res.advance_player_sim(&mut player.sim, dt, &cmd);
+        // 3. Advance fixed 128 Hz simulation via monomorphic stitch-core SMA U-cycle pipeline
+        let connected = zones
+            .conn_state
+            .as_ref()
+            .is_none_or(|c| **c == crate::vgui2::ConnectionState::Connected);
+        let bb = &mut sim_bb.inner.0;
+        bb.sim = player.sim.clone();
+        bb.ui_blocks_movement = ui_blocks_movement;
+        bb.connected = connected;
+        bb.player_active = player.is_active && !is_dead;
+        bb.outbox.drain(|_| {});
+
+        let _sma_outcome = if let Some(ref col_model) = collision_res.model {
+            let bsp_world = BspWorldCollision::new(col_model);
+            let composite = EntityCompositeTrace::new(&bsp_world, &collision_res.solid_entities);
+            run_hub_sim_tick(bb, &mut server_rules, &composite, cmd, dt)
+        } else {
+            let flat_world = FallbackFlatWorld;
+            let composite = EntityCompositeTrace::new(&flat_world, &collision_res.solid_entities);
+            run_hub_sim_tick(bb, &mut server_rules, &composite, cmd, dt)
+        };
+        bb.outbox.drain(|_| {});
+        player.sim = bb.sim.clone();
 
         // 4. ReGameDLL authentic fall damage (`PM_PLAYER_MAX_SAFE_FALL_SPEED = 580.0`)
         let pre_land_fvel = player
@@ -485,4 +510,39 @@ pub fn handle_round_reset_player_system(
             player.pitch = 0.0;
         }
     }
+}
+
+/// `FixedUpdate` SMA simulation tick driving [`CsServerRules`] when not actively stepped by
+/// `player_movement_system` (e.g., Spectator mode or headless simulation).
+pub fn fixed_server_rules_sma_tick(
+    time: Res<Time<Fixed>>,
+    mode: Res<CameraControlMode>,
+    collision_res: Res<CachedWorldCollision>,
+    ui_focus: Option<Res<crate::vgui2::UiFocusState>>,
+    conn_state: Option<Res<crate::vgui2::ConnectionState>>,
+    mut sim_bb: ResMut<HubSimBlackboardRes>,
+    mut server_rules: ResMut<CsServerRules>,
+) {
+    if *mode == CameraControlMode::Player {
+        return;
+    }
+    let dt = time.delta_secs();
+    if dt <= 0.0 {
+        return;
+    }
+    let bb = &mut sim_bb.inner.0;
+    bb.ui_blocks_movement = ui_focus.as_ref().is_some_and(|u| u.blocks_movement());
+    bb.connected = conn_state
+        .as_ref()
+        .is_none_or(|c| **c == crate::vgui2::ConnectionState::Connected);
+    bb.player_active = false;
+    bb.outbox.drain(|_| {});
+    let _ = run_hub_sim_tick(
+        bb,
+        &mut server_rules,
+        &*collision_res,
+        PlayerCmd::default(),
+        dt,
+    );
+    bb.outbox.drain(|_| {});
 }

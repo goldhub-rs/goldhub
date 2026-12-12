@@ -17,10 +17,13 @@ goldsrc-engine-net = { workspace = true }
 goldsrc-game-cstrike = { workspace = true }
 machine-core = { workspace = true }
 wire-ring = { workspace = true }
+stitch-core = { workspace = true }
+stitch-data-layout = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+dhat = { workspace = true }
 
 [lints]
 workspace = true

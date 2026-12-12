@@ -5,11 +5,13 @@ use bevy::prelude::*;
 pub mod c4;
 pub mod entities;
 pub mod rules;
+pub mod sma;
 pub mod transport;
 
 pub use c4::*;
 pub use entities::*;
 pub use rules::*;
+pub use sma::*;
 pub use transport::*;
 
 /// Authoritative server plugin configuring core entities, `machine-core` round FSM,
@@ -21,6 +23,7 @@ impl Plugin for CsServerPlugin {
         app.init_resource::<ScenarioMapData>()
             .init_resource::<BombMapParams>()
             .init_resource::<CsServerRules>()
+            .init_resource::<HubSimBlackboardRes>()
             .init_resource::<ServerTransportResource>()
             .add_event::<FireTargetEvent>()
             .add_event::<BreakEntityEvent>()
